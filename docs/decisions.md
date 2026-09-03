@@ -33,3 +33,38 @@ This document tracks the rationale behind the architectural and implementation c
 5. **Using Generic `JSON` instead of PostgreSQL's `JSONB`**
    * *The Choice:* For the `metadata_payload` column, SQLAlchemy's generic `JSON` type was used instead of the Postgres-specific `JSONB`.
    * *Why:* While `JSONB` is faster for deep querying, this system relies on an *append-only* audit log where querying *inside* the JSON payload is rare. Using the generic `JSON` type maintained codebase compatibility with in-memory SQLite, enabling blazing-fast `pytest` white-box testing without sacrificing production stability.
+
+---
+
+## Phase 2: The Brawn (Compliance State Machine)
+
+### The Obvious Choices
+1. **Strict 5-State Taxonomy:** Defined exactly the 5 states mandated by the requirements (`new`, `net_30_warning`, `net_45_escalation`, `promise_to_pay_hold`, `legal_dispute`) without any ambiguous intermediate states, strictly enforcing the RBI/TRAI compliance flow.
+2. **Explicit Type Hinting:** Used strict Python typing (`float`, `date`, `Machine`, `EventData`) throughout the state machine logic. This ensures compatibility with Pydantic schemas and FastAPI, and provides strict validation ahead of runtime.
+3. **Standard Python Logging:** Configured callbacks in `callbacks.py` to use the standard `logging` module instead of `print()` statements. This guarantees that background worker execution logs are properly formatted and easily captured by enterprise observability platforms (e.g., Datadog, ELK).
+
+### The Non-Obvious Choices
+
+1. **`send_event=True` (Decoupling State from Side-Effects)**
+   * *The Choice:* Instead of defining callback functions as native instance methods on the `B2BInvoice` class, the `transitions.Machine` was initialized with `send_event=True`.
+   * *Why:* This single parameter passes the entire event context (including the invoice model) to independent functions in a separate file (`callbacks.py`). This strictly enforced the Separation of Concerns: `invoice_machine.py` only handles mathematical logic and transitions, while `callbacks.py` acts as the pure side-effect layer (API hooks, Slack alerts).
+
+2. **Abstracting the MSMED Calculator as a Pure Function**
+   * *The Choice:* The 3x Bank Rate penalty calculation (`calculate_msmed_interest`) was deliberately excluded from the `B2BInvoice` model.
+   * *Why:* Keeping this calculation as a standalone, deterministic "pure function" allows for exhaustive unit testing of complex financial math (leap years, floating point rounding) completely independently of the state machine. It also enables the frontend to project future penalties without mutating the core object.
+
+3. **Dynamic Time Evaluation vs. Static State (Anti-Stale Data)**
+   * *The Choice:* `days_overdue` was not stored as a static integer attribute on the model. Instead, conditions like `is_30_days_overdue` calculate the delta directly against `date.today()` dynamically.
+   * *Why:* Background `RQ` workers can experience extreme delays during End-of-Month (EOM) webhook spikes. If an invoice's state was statically hydrated hours ago, checking a static `days_overdue` integer could lead to illegal decisions. Evaluating `date.today()` at the *exact millisecond* of execution guarantees the truth.
+
+4. **Idempotent Wildcard Sources (`*`)**
+   * *The Choice:* Transition intents initiated externally by users (like `receive_promise` and `dispute_raised`) were mapped with `source='*'` (any state).
+   * *Why:* Human B2B interaction is non-linear. A CFO might email a dispute while the invoice is still `new` or right before the `net_45_escalation`. Forcing wildcard sources ensures the system can immediately interrupt the compliance cadence and safely enter a holding pattern, avoiding a `MachineError`.
+
+5. **Resolving the Floating-Point Precision Conflict**
+   * *The Choice:* The `calculate_msmed_interest` function explicitly wraps its output in `round(interest_only, 2)`.
+   * *Why:* While the mathematical formula yields precise numbers (e.g., `4954.65234...`), passing a raw, unrounded 10-decimal float directly to the Razorpay SDK (which strictly expects standardized currency formats) would cause an immediate Pydantic serialization crash at the API boundary.
+
+6. **The "Hydration" Fix for Initialization**
+   * *The Choice:* The state machine was initialized dynamically (`initial=invoice.state`) rather than hardcoding `initial='new'`.
+   * *Why:* When a background worker spins up, it pulls an existing invoice from PostgreSQL. If the machine reset to `new` on instantiation, all prior compliance progress would be silently wiped out in memory.
