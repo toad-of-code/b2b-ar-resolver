@@ -1,4 +1,5 @@
 import logging
+from decimal import Decimal
 from datetime import datetime, date, timezone
 from rq.decorators import job
 from rq import Retry
@@ -37,7 +38,7 @@ def process_razorpay_event(webhook_payload: dict):
     payload_data = webhook_payload.get("payload", {})
     payment_data = payload_data.get("payment", {}).get("entity", {})
     invoice_id = payment_data.get("invoice_id")
-    amount = float(payment_data.get("amount", 0)) / 100.0  # Razorpay amount is in paise
+    amount = Decimal(payment_data.get("amount", 0)) / Decimal("100")  # Razorpay amount is in paise
     customer_id = payment_data.get("customer_id", "unknown_customer")
 
     if not invoice_id:
@@ -96,6 +97,8 @@ def process_razorpay_event(webhook_payload: dict):
                     transition_fired = True
         except Exception as e:
             logger.error(f"MachineError or transition failed for invoice {invoice_id}: {e}")
+            if is_new_invoice:
+                repo.commit()
             return
         
         # If transition succeeded, commit to DB and Audit Log
@@ -137,7 +140,7 @@ def process_whatsapp_message(webhook_payload: dict):
                     invoice_id = msg.get("context", {}).get("id") 
                     if not invoice_id:
                         logger.warning("No context invoice_id found in WhatsApp message.")
-                        return
+                        continue
                     
                     with InvoiceRepository() as repo:
                         invoice_db = repo.get_invoice_with_lock(invoice_id)
@@ -167,6 +170,15 @@ def process_whatsapp_message(webhook_payload: dict):
                                 invoice_db.current_state = b2b_invoice.state
                                 _log_audit(repo._session, invoice_id, "receive_promise", old_state, b2b_invoice.state, {"intent": intent_data.model_dump()})
                                 
+                            else:
+                                # Zero Trust: UNKNOWN or unmapped intent → Hard Lock
+                                b2b_invoice.dispute_raised()  # Transition to legal_dispute (safe state)
+                                invoice_db.current_state = b2b_invoice.state
+                                _log_audit(repo._session, invoice_id, "hard_lock_unknown_intent", old_state, b2b_invoice.state,
+                                           {"intent": intent_data.model_dump(), "reason": "zero_trust_failsafe"})
+                                logger.error(f"Hard Lock triggered for invoice {invoice_id}: unknown intent {intent_data.intent_type}")
+                                # TODO: Send Slack alert to Account Manager
+
                         except Exception as e:
                             logger.error(f"Transition failed on Intent {intent_data.intent_type} for {invoice_id}: {e}")
                             

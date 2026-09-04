@@ -11,6 +11,7 @@ from unittest.mock import patch, MagicMock
 from backend.api.dependencies import verify_razorpay_signature
 from backend.main import app
 from backend.models.schemas import RazorpayWebhookPayload
+from backend.workers.tasks import retry_policy
 
 # --- Test 1: Testing verify_razorpay_signature Directly ---
 
@@ -101,7 +102,9 @@ def test_razorpay_webhook_endpoint(mock_task_queue):
         'backend.workers.tasks.process_razorpay_event',
         payload_dict,
         job_id=expected_hash,
-        unique=True
+        unique=True,
+        job_timeout=600,
+        retry=retry_policy
     )
 
 

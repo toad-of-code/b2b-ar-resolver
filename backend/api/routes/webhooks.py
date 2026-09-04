@@ -2,6 +2,7 @@ from fastapi import APIRouter, Request, Depends
 from backend.api.dependencies import verify_razorpay_signature
 from backend.core.queue import task_queue
 from backend.models.schemas import RazorpayWebhookPayload, WhatsAppWebhookPayload
+from backend.workers.tasks import retry_policy
 import hashlib
 from rq.exceptions import DuplicateJobError
 
@@ -18,7 +19,9 @@ async def razorpay_webhook(payload: RazorpayWebhookPayload, request: Request):
             'backend.workers.tasks.process_razorpay_event', 
             payload.model_dump(), 
             job_id=webhook_id,
-            unique=True
+            unique=True,
+            job_timeout=600,
+            retry=retry_policy
         )
     except DuplicateJobError:
         pass # Duplicate webhook detected, ignore idempotently
@@ -37,7 +40,9 @@ async def whatsapp_webhook(payload: WhatsAppWebhookPayload, request: Request):
             'backend.workers.tasks.process_whatsapp_message', 
             payload.model_dump(), 
             job_id=webhook_id,
-            unique=True
+            unique=True,
+            job_timeout=600,
+            retry=retry_policy
         )
     except DuplicateJobError:
         pass # Duplicate webhook detected, ignore idempotently

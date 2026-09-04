@@ -2,12 +2,13 @@ import hmac
 import hashlib
 import os
 from fastapi import Request, HTTPException, Header
+from backend.core.config import settings
 import logging
 
 logger = logging.getLogger(__name__)
 
 async def verify_razorpay_signature(request: Request, x_razorpay_signature: str = Header(None)):
-    secret = os.getenv("RAZORPAY_WEBHOOK_SECRET", "dummy_webhook_secret")
+    secret = settings.RAZORPAY_WEBHOOK_SECRET
     
     if not x_razorpay_signature:
         logger.warning("Missing Razorpay signature in headers.")

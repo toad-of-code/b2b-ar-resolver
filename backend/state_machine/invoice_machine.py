@@ -86,21 +86,26 @@ def create_invoice_machine(invoice: B2BInvoice) -> Machine:
 
     return machine
 
-def calculate_msmed_interest(principal_amount: float, due_date: date, current_date: date, rbi_repo_rate: float = 6.5) -> float:
+from backend.core.config import settings
+
+def calculate_msmed_interest(principal_amount: float, due_date: date, current_date: date, rbi_repo_rate: float = None) -> float:
     """
     Calculates MSMED compound interest.
     Interest = Principal * (3 * RBI Bank Rate) compounded monthly.
     """
+    if rbi_repo_rate is None:
+        rbi_repo_rate = settings.RBI_REPO_RATE
+        
     days_overdue = (current_date - due_date).days
     
     if days_overdue <= 45:
         return 0.0
     
-    # Calculate interest applicable from the appointed day (day 46)
+    # Interest accrues only for the period after the 45-day grace period (from day 46 onward)
     annual_rate = 3 * (rbi_repo_rate / 100.0)
     monthly_rate = annual_rate / 12.0
     
-    months_overdue = days_overdue / 30.0
+    months_overdue = (days_overdue - 45) / 30.0
     
     # Compound interest formula: A = P(1 + r)^n
     amount_with_interest = principal_amount * ((1 + monthly_rate) ** months_overdue)

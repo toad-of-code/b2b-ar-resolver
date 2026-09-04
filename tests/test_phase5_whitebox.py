@@ -166,3 +166,46 @@ def test_process_whatsapp_dispute_intent(mock_parse, mock_repo_cls):
         assert args[2] == "dispute_raised"
         # Verify DB commit was called
         mock_repo.commit.assert_called_once()
+
+
+@patch('backend.workers.tasks.InvoiceRepository')
+@patch('backend.workers.tasks.parse_client_intent')
+def test_process_whatsapp_unknown_intent_hard_lock(mock_parse, mock_repo_cls):
+    """Whitebox (LBUG-001): Zero Trust Hard Lock when intent is UNKNOWN or unmapped."""
+    mock_repo = MagicMock()
+    mock_repo_cls.return_value.__enter__.return_value = mock_repo
+
+    mock_invoice = MagicMock()
+    mock_invoice.id = "inv_unknown"
+    mock_invoice.amount = 500.0
+    mock_invoice.current_state = "net_30_warning"
+    mock_invoice.due_date = datetime.now(timezone.utc)
+    mock_repo.get_invoice_with_lock.return_value = mock_invoice
+
+    # Mock intent parser to return UNKNOWN
+    mock_intent = MagicMock()
+    mock_intent.intent_type = IntentType.UNKNOWN
+    mock_intent.is_angry = False
+    mock_intent.model_dump.return_value = {"intent_type": "UNKNOWN"}
+    mock_parse.return_value = mock_intent
+
+    payload = {
+        "entry": [{"changes": [{"value": {"messages": [{"type": "text", "text": {"body": "gibberish text"}, "context": {"id": "inv_unknown"}}]}}]}]
+    }
+
+    with patch('backend.workers.tasks._log_audit') as mock_log_audit:
+        process_whatsapp_message(payload)
+
+        # Verify invoice state transitioned to safe state (legal_dispute)
+        assert mock_invoice.current_state == "legal_dispute"
+        # Verify audit log was written with hard_lock_unknown_intent
+        mock_log_audit.assert_called_once()
+        args = mock_log_audit.call_args[0]
+        assert args[1] == "inv_unknown"
+        assert args[2] == "hard_lock_unknown_intent"
+        assert args[3] == "net_30_warning"
+        assert args[4] == "legal_dispute"
+        assert args[5]["reason"] == "zero_trust_failsafe"
+        # Verify DB commit was called
+        mock_repo.commit.assert_called_once()
+
