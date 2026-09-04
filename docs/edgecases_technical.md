@@ -101,3 +101,39 @@ This document strictly tracks the technical edge cases, potential failure points
 3. **Free-Tier Quota Depletion (402 Errors) During Retries**
    * *The Edge Case:* During consecutive test runs, the heavy token usage from the massive text test exhausted the Hugging Face free-tier quota, causing subsequent `instructor` auto-retry requests (Scenario 3.4) to fail with a `402 Depleted Quota` error.
    * *Resolution:* The global `try/except` fallback logic in `parse_client_intent` proved resilient by safely swallowing the 402 HTTP error and defaulting to the `UNKNOWN` intent without crashing. To prevent test suite disruption, the massive text scenario was subsequently marked with `@pytest.mark.skip`.
+
+---
+
+## Phase 4: Webhook Ingestion (The Gateway)
+
+### Anticipated
+
+1. **Blocking the FastAPI Event Loop**
+   * *The Edge Case:* Placing database queries or LLM calls directly in the webhook ingestion route, causing the endpoint to exceed the 5-second webhook timeout limit from Razorpay, leading to aggressive retries and system overload.
+   * *Mitigation:* Enforcing a strict "Zero Heavy Lifting" policy on the main thread. The endpoint only validates the payload, pushes it to a Redis queue, and immediately returns a `200 OK` in <50ms.
+
+2. **Duplicate Webhook Processing (Double Charging / Double Action)**
+   * *The Edge Case:* Network glitches cause Razorpay or Meta to send the identical webhook event multiple times. If processed multiple times, it could lead to multiple state changes or redundant messages.
+   * *Mitigation:* Implementing idempotency caching. Before enqueuing a job, the system hashes the incoming webhook ID and checks Redis. If the hash exists (cache hit), the payload is instantly dropped.
+
+3. **Webhook Spoofing (Security Vulnerability)**
+   * *The Edge Case:* Malicious actors could send fake `payment.failed` webhooks to our endpoint to trigger unintended state changes.
+   * *Mitigation:* Implementing strict HMAC-SHA256 signature verification in FastAPI dependencies (`X-Razorpay-Signature`) using the webhook secret. Any request failing this verification is instantly rejected with `401 Unauthorized`.
+
+4. **Schema Evolution and Payload Mismatches**
+   * *The Edge Case:* Razorpay or Meta silently adds a new field to their webhook payloads. If our Pydantic schema strictly rejects unknown fields, valid webhooks will fail with a `422 Unprocessable Entity`.
+   * *Mitigation:* Configuring the base Pydantic models with `extra="ignore"` to safely tolerate new fields while strictly validating the presence and types of core required fields.
+
+### Discovered During Build
+
+1. **RQ Idempotency Gap (Missing `unique=True`)**
+   * *The Edge Case:* During Scenario 4.3 testing, sending duplicate payloads resulted in two separate jobs being enqueued, despite them sharing the identical `job_id` hash. We discovered that by default, RQ's `enqueue` does not enforce uniqueness and permits identical `job_id`s in the queue list.
+   * *Resolution:* Modified the ingestion endpoint to explicitly pass `unique=True` to `task_queue.enqueue()`. This forces RQ to use an atomic Lua script in Redis (`save_unique_job`) that catches race conditions and raises a `DuplicateJobError`, which we then safely catch and swallow to preserve true idempotency.
+
+2. **The Postman HTTP Abortion Quirk**
+   * *The Edge Case:* While testing idempotency via Postman by rapidly double-clicking the "Send" button, the expected duplicate job was not sent to the server. 
+   * *Resolution:* Identified that Postman instantly converts the "Send" button into a "Cancel" button while a request is in flight. A rapid double-click effectively aborts the HTTP request before it can upload the payload, mimicking a dropped client connection rather than a duplicate request.
+
+3. **Pydantic V2 and HTTPX Deprecation Warnings**
+   * *The Edge Case:* Running `pytest` revealed `PydanticDeprecatedSince20` and HTTPX `DeprecationWarning`s. The schema used the legacy V1 `class Config: extra="ignore"` and the test client used the deprecated `data=raw_body` parameter for raw JSON byte uploads.
+   * *Resolution:* Refactored `schemas.py` to use Pydantic V2's `model_config = ConfigDict(extra="ignore")` and updated `test_phase4_webhooks.py` to use `content=raw_body`, ensuring a warning-free test suite.

@@ -6,3 +6,7 @@ transitions==0.9.3
 instructor==1.16.0
 pytest==9.1.1
 python-dotenv
+fastapi
+uvicorn
+rq
+redis

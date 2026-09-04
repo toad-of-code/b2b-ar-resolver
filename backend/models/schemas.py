@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 from typing import Optional
 from enum import Enum
 
@@ -28,3 +28,13 @@ class B2BUserIntent(BaseModel):
         False, 
         description="Whether the user exhibits a very angry, hostile, or frustrated sentiment."
     )
+
+class RazorpayWebhookPayload(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    event: str
+    payload: dict
+
+class WhatsAppWebhookPayload(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    object: str
+    entry: list

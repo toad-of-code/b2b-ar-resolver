@@ -115,3 +115,6 @@ build/
 *.njsproj
 *.sln
 *.sw?
+
+postman
+.postman

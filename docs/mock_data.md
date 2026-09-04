@@ -55,3 +55,15 @@ This document tracks all the temporary mock data, boilerplate code, and simulate
 * **What it is:** The `intent_type` field is defined as a single `IntentType` enum value.
 * **Current Mock Behavior:** We artificially force the LLM to choose only the *primary* intent of a message, ignoring secondary intents if a client sends a complex multi-part email (e.g., both a dispute and a partial payment offer).
 * **Future Replacement:** The schema will be upgraded to `intent_types: List[IntentType]` to support multi-intent classification, paired with a more complex state machine capable of resolving competing intent priorities.
+
+## 10. The Webhook HMAC Secret (Phase 4)
+**Location:** `backend/api/dependencies.py`
+* **What it is:** The fallback string `"dummy_webhook_secret"`.
+* **Current Mock Behavior:** It allows developers to test the webhook signature validation by manually hashing payloads against this dummy string instead of managing real cryptographic keys locally.
+* **Future Replacement:** Production environments will strictly enforce the presence of a real `RAZORPAY_WEBHOOK_SECRET` environment variable injected from a secure vault (e.g., AWS Secrets Manager or HashiCorp).
+
+## 11. Dummy Background Task References (Phase 4)
+**Location:** `backend/api/routes/webhooks.py`
+* **What it is:** The hardcoded string references to `'backend.workers.tasks.process_razorpay_event'` and `'backend.workers.tasks.process_whatsapp_message'`.
+* **Current Mock Behavior:** The FastAPI gateway successfully enqueues jobs into Redis targeting this Python module path, even though the `tasks.py` script hasn't been physically implemented yet.
+* **Future Replacement:** Phase 5 will implement the `tasks.py` module to actively consume and execute these enqueued events.

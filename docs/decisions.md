@@ -68,3 +68,27 @@ This document tracks the rationale behind the architectural and implementation c
 6. **The "Hydration" Fix for Initialization**
    * *The Choice:* The state machine was initialized dynamically (`initial=invoice.state`) rather than hardcoding `initial='new'`.
    * *Why:* When a background worker spins up, it pulls an existing invoice from PostgreSQL. If the machine reset to `new` on instantiation, all prior compliance progress would be silently wiped out in memory.
+
+---
+
+## Phase 4: Webhook Ingestion (The Gateway)
+
+### The Obvious Choices
+
+1. **Using FastAPI as the Framework:** FastAPI is the standard for high-performance, asynchronous Python APIs. It perfectly suits the requirement for sub-50ms responses to webhooks.
+2. **Pydantic for Payload Validation:** Validating Razorpay and Meta webhooks using strictly typed `BaseModel` classes guarantees that malformed data is rejected immediately at the gateway (with a `422 Unprocessable Entity`), never reaching the background workers or database.
+3. **HMAC-SHA256 Signature Verification:** Using standard cryptographic hashing to verify `X-Razorpay-Signature` against our webhook secret, ensuring all incoming payloads are authentically from Razorpay.
+
+### The Non-Obvious Choices
+
+1. **"Zero Heavy Lifting" Architecture (100% Deferred Execution)**
+   * *The Choice:* Absolutely no database reads/writes, LLM API calls, or complex logical parsing are performed in `webhooks.py`. The endpoint simply validates the signature, dumps the JSON payload into a Redis `task_queue`, and instantly returns `{"status": "ok"}`.
+   * *Why:* Webhook providers (Razorpay/Meta) mandate extremely short timeouts (e.g., 5 seconds) before they assume failure and aggressively retry. If the endpoint waited for a database lock or an LLM response, it would time out under heavy load, causing an avalanche of retries and potential double-charging.
+
+2. **Dynamic Request Hashing for Idempotency (`job_id=webhook_id`)**
+   * *The Choice:* Instead of letting `rq` auto-generate random background job IDs, the incoming raw HTTP body is hashed using `hashlib.sha256(raw_body).hexdigest()`, and this hash is used as the `job_id` when enqueuing the background task with the explicit `unique=True` argument.
+   * *Why:* If a network glitch causes Razorpay to send the exact same webhook payload twice, Redis (`rq`) executes an atomic Lua script that automatically rejects the second payload (`DuplicateJobError`) because a job with that exact ID already exists in the queue. This is a highly efficient, database-free way to enforce idempotency and prevent duplicate data processing before the background worker even boots up.
+
+3. **Pydantic Schema Tolerance (`extra="ignore"`)**
+   * *The Choice:* The `RazorpayWebhookPayload` and `WhatsAppWebhookPayload` Pydantic models explicitly include `model_config = ConfigDict(extra="ignore")`.
+   * *Why:* Third-party APIs frequently and silently add new fields to their webhook payloads over time. If Pydantic were configured strictly (which is usually best practice for internal APIs), it would crash with a `422` error every time Razorpay added a harmless new data field. Forcing "ignore" ensures we parse the fields we need and silently drop the rest, guaranteeing forward-compatibility without breaking our ingestion pipeline.
