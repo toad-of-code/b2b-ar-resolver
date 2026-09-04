@@ -137,3 +137,35 @@ This document strictly tracks the technical edge cases, potential failure points
 3. **Pydantic V2 and HTTPX Deprecation Warnings**
    * *The Edge Case:* Running `pytest` revealed `PydanticDeprecatedSince20` and HTTPX `DeprecationWarning`s. The schema used the legacy V1 `class Config: extra="ignore"` and the test client used the deprecated `data=raw_body` parameter for raw JSON byte uploads.
    * *Resolution:* Refactored `schemas.py` to use Pydantic V2's `model_config = ConfigDict(extra="ignore")` and updated `test_phase4_webhooks.py` to use `content=raw_body`, ensuring a warning-free test suite.
+
+---
+
+## Phase 5: Background Execution (The Muscle)
+
+### Anticipated
+
+1. **Job Timeout Exceeded**
+   * *The Edge Case:* The Hugging Face LLM API experiences severe latency (e.g., cold starts), taking longer than RQ's default 180-second job timeout to respond. RQ terminates the background job silently halfway through processing.
+   * *Mitigation:* Explicitly configure the `@job(timeout=600)` decorator for LLM-dependent tasks to allow ample time for network resolution.
+
+2. **Memory Leaks in Long-Running Workers**
+   * *The Edge Case:* The `rq worker` process runs indefinitely. Over time, large LLM API responses and SQLAlchemy session caches consume RAM, eventually causing an Out-of-Memory (OOM) crash on the server.
+   * *Mitigation:* Execute the worker daemon with the `--max-jobs 100` flag, forcing it to recycle its memory footprint gracefully after every 100 jobs.
+
+3. **Stale Data on Job Execution**
+   * *The Edge Case:* A webhook is queued during a massive spike but sits in Redis for 10 minutes before a worker picks it up. In that time, another process might have already altered the invoice state.
+   * *Mitigation:* The worker must fetch a fresh copy of the `InvoiceDB` from PostgreSQL with a pessimistic lock (`get_invoice_with_lock`) *at the exact moment of execution*, rather than relying on state data passed in the webhook payload.
+
+### Discovered During Build
+
+1. **Exception Scope Bypass on State Machine Initialization**
+   * *The Edge Case:* During white-box testing (`test_process_razorpay_event_exception_handling`), we discovered that if the `create_invoice_machine(b2b_invoice)` instantiation failed, the exception completely bypassed the worker's `try...except` block (which only wrapped the transitions), causing an unhandled crash.
+   * *Resolution:* Moved the `machine = create_invoice_machine()` instantiation strictly inside the `try...except` boundary to guarantee all state-related errors are gracefully caught and logged without crashing the worker process.
+
+2. **State Machine Contract Mismatches in Testing**
+   * *The Edge Case:* In `test_process_whatsapp_dispute_intent`, the white-box test falsely failed because it expected a `DISPUTE` intent to yield the `"disputed"` state, whereas the Phase 2 business logic explicitly maps this to `"legal_dispute"`.
+   * *Resolution:* Aligned the test assertions to respect the established state machine business rules rather than altering the application logic to blindly pass the test.
+
+3. **Database Session Patching for In-Process Workers**
+   * *The Edge Case:* `InvoiceRepository` establishes new DB sessions by default. When running `rq.SimpleWorker` in unit tests (which executes in the same process), the worker attempted to open real DB connections instead of using the isolated SQLite in-memory fixture.
+   * *Resolution:* Used `pytest.MonkeyPatch.context()` to temporarily swap the `InvoiceRepository` class inside the worker's namespace with a mock repository that injects the shared `db_session` fixture and suppresses the session closure routine (`_owns_session = False`).

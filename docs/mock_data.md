@@ -35,8 +35,8 @@ This document tracks all the temporary mock data, boilerplate code, and simulate
 ## 6. The `B2BInvoice` Plain Python Object (POPO)
 **Location:** `backend/state_machine/invoice_machine.py`
 * **What it is:** `class B2BInvoice(object):`
-* **Current Mock Behavior:** In Phase 2, we are using a standalone, plain Python class to represent the invoice so we can test the `transitions` state machine in pure memory isolation. 
-* **Future Replacement:** In Phase 5 (The End-to-End Worker Engine), we will merge this logic with Phase 1, meaning the state machine will directly wrap the actual SQLAlchemy `InvoiceDB` database model rather than this isolated mock object.
+* **Current Mock Behavior:** In Phase 2, we used a standalone, plain Python class to represent the invoice to test the state machine in memory isolation. 
+* **Replacement Status:** **REPLACED (Phase 5).** The state machine now wraps the live `InvoiceDB` data fetched from PostgreSQL via `tasks.py`, bridging the gap between DB and memory.
 
 ## 7. The LLM Failure Fallback (Zero Trust Mock)
 **Location:** `backend/services/intent_parser.py`
@@ -65,5 +65,17 @@ This document tracks all the temporary mock data, boilerplate code, and simulate
 ## 11. Dummy Background Task References (Phase 4)
 **Location:** `backend/api/routes/webhooks.py`
 * **What it is:** The hardcoded string references to `'backend.workers.tasks.process_razorpay_event'` and `'backend.workers.tasks.process_whatsapp_message'`.
-* **Current Mock Behavior:** The FastAPI gateway successfully enqueues jobs into Redis targeting this Python module path, even though the `tasks.py` script hasn't been physically implemented yet.
-* **Future Replacement:** Phase 5 will implement the `tasks.py` module to actively consume and execute these enqueued events.
+* **Current Mock Behavior:** The FastAPI gateway previously enqueued jobs targeting these missing functions.
+* **Replacement Status:** **REPLACED (Phase 5).** The `tasks.py` module is now fully implemented and actively consumes and executes these enqueued events.
+
+## 12. Razorpay Invoice Due Date (Phase 5)
+**Location:** `backend/workers/tasks.py` -> `process_razorpay_event()`
+* **What it is:** The hardcoded fallback `due_date=datetime.utcnow()`.
+* **Current Mock Behavior:** When processing a `payment.failed` webhook for an unknown invoice, we mock its original `due_date` to be exactly today to easily test time-based transitions like the 30-day or 45-day escalations.
+* **Future Replacement:** In a live production deployment, the background worker would query the Razorpay Invoices API (`GET /invoices/{invoice_id}`) using the SDK to fetch the actual historical due date before creating the DB record.
+
+## 13. WhatsApp Invoice Context Resolution (Phase 5)
+**Location:** `backend/workers/tasks.py` -> `process_whatsapp_message()`
+* **What it is:** Fetching the ID via `msg.get("context", {}).get("id")`.
+* **Current Mock Behavior:** Because raw WhatsApp text replies do not inherently contain the Razorpay `invoice_id`, we artificially pass it in a dummy `context` payload structure during unit testing to route the message to the correct state machine.
+* **Future Replacement:** The production implementation will map incoming phone numbers to active customer IDs, and perform a database lookup (`SELECT * FROM invoices WHERE customer_id = X AND state != 'paid'`) to automatically resolve which invoice the client is talking about.

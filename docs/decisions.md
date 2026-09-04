@@ -92,3 +92,46 @@ This document tracks the rationale behind the architectural and implementation c
 3. **Pydantic Schema Tolerance (`extra="ignore"`)**
    * *The Choice:* The `RazorpayWebhookPayload` and `WhatsAppWebhookPayload` Pydantic models explicitly include `model_config = ConfigDict(extra="ignore")`.
    * *Why:* Third-party APIs frequently and silently add new fields to their webhook payloads over time. If Pydantic were configured strictly (which is usually best practice for internal APIs), it would crash with a `422` error every time Razorpay added a harmless new data field. Forcing "ignore" ensures we parse the fields we need and silently drop the rest, guaranteeing forward-compatibility without breaking our ingestion pipeline.
+
+---
+
+## Phase 5: Background Execution (The Muscle)
+
+### The Obvious Choices
+
+1. **Redis Queue (RQ) for Asynchronous Task Offloading:** Using Redis Queue (`@job('b2b_tasks')`) to completely decouple webhook ingestion from heavy downstream operations (LLM queries, state transitions, and database updates), ensuring FastAPI never blocks.
+2. **Dedicated Task Handlers per Webhook Source:** Structuring separate worker entry points for distinct event streams (`process_razorpay_event` for payment failures and `process_whatsapp_message` for client replies), preventing cross-stream schema bleeding.
+3. **Exponential Backoff on 3rd-Party Failures:** Configuring an explicit retry policy (`Retry(max=3, interval=[10, 60, 300])`) on background jobs to handle transient 503s or network blips from external APIs (Razorpay, Hugging Face).
+4. **Extended Job Timeouts (`timeout=600`):** Overriding RQ's standard 180s timeout with a 10-minute timeout on worker tasks to accommodate cold-starts and inference latency on serverless LLM endpoints.
+5. **Asynchronous Audit Logging:** Writing immutable audit entries (`_log_audit` -> `AuditLogDB`) inside worker execution blocks to guarantee regulatory traceability without slowing down the synchronous webhook gateway.
+
+### The Non-Obvious Choices
+
+1. **Pessimistic Row Locking (`SELECT ... FOR UPDATE`) Over Trusting Payload State**
+   * *The Choice:* The worker completely ignores any invoice state provided inside the webhook payload, instead fetching the fresh record using `repo.get_invoice_with_lock(invoice_id)` at the exact moment of execution.
+   * *Why:* During an End-of-Month (EOM) spike, hundreds of jobs may queue in Redis. By the time a worker dequeues a task minutes later, other concurrent workers or user actions may have transitioned the invoice. Acquiring a row-level pessimistic lock (`FOR UPDATE`) guarantees the worker operates strictly against the latest database truth and eliminates race conditions.
+
+2. **Worker Process Recycling (`--max-jobs 100`) Over Manual Garbage Collection**
+   * *The Choice:* Rather than attempting manual Python garbage collection (`gc.collect()`), worker processes are configured to self-terminate and recycle after processing 100 jobs (`max_jobs=100`).
+   * *Why:* Python's internal memory management suffers from severe memory fragmentation and unreleased C-extension buffers (e.g., SQLAlchemy connection pools and HTTP/LLM client caches). Forcing the process to exit after 100 jobs allows the OS kernel to completely reclaim all RAM before the process manager (Docker/systemd) respawns a fresh worker daemon (verified in Scenario 5.2).
+
+3. **Asserting Against `ScheduledJobRegistry` Instead of `FailedJobRegistry`**
+   * *The Choice:* When testing exponential backoff failures, assertions inspect RQ's `ScheduledJobRegistry` rather than `FailedJobRegistry`.
+   * *Why:* In RQ's execution lifecycle, a job configured with a `Retry` policy that raises an unhandled exception is not treated as a hard failure. RQ intercepts the exception and moves the job into `ScheduledJobRegistry` with a future execution timestamp (`interval=[10, 60, 300]`). It only transitions to `FailedJobRegistry` once all retry attempts are exhausted (verified in Scenario 5.3).
+
+4. **Expanding Exception Boundaries to Include State Machine Instantiation**
+   * *The Choice:* The `machine = create_invoice_machine(b2b_invoice)` initialization was placed strictly inside the worker's `try...except` block, alongside the state transitions.
+   * *Why:* Wrapping only the transition calls (`b2b_invoice.escalate_45()`) left the constructor unprotected. Corrupted DB states or schema mismatches would cause `transitions.Machine` initialization to throw an uncaught exception, crashing the entire worker thread. Wrapping the factory call guarantees all state engine exceptions are caught, logged, and safely isolated.
+
+5. **Decoupled Pure-Python Domain Model (`B2BInvoice`) vs. ORM (`InvoiceDB`)**
+   * *The Choice:* Transitions were attached to a lightweight, pure-Python wrapper (`B2BInvoice`) rather than binding `transitions.Machine` directly to the SQLAlchemy `InvoiceDB` model.
+   * *Why:* Attaching dynamic state machine mechanics directly to an active ORM entity causes session lifecycle detachment, dirty-checking collisions, and serialization hurdles in background queues. Decoupling the domain logic ensures the state machine remains pure, with state changes explicitly mapped back to the ORM model before commit.
+
+6. **Just-In-Time (JIT) Invoice Provisioning on Webhook Miss**
+   * *The Choice:* In `process_razorpay_event`, if `get_invoice_with_lock` returns `None`, the worker dynamically provisions the invoice in the `new` state, records an `invoice_created` audit log, and proceeds with overdue evaluation.
+   * *Why:* External webhooks (e.g., `payment.failed`) can arrive before an invoice is synchronized into PostgreSQL via internal APIs. Discarding the webhook would lead to dropped accounts receivable items. JIT creation ensures zero data loss while preserving the audit trail.
+
+7. **In-Process Worker Testing (`rq.SimpleWorker`) & Repository Session Monkeypatching**
+   * *The Choice:* Evaluated Phase 5 test scenarios using `rq.SimpleWorker` with `pytest.MonkeyPatch` on `InvoiceRepository` to inject the isolated SQLite in-memory `db_session` fixture (`_owns_session=False`).
+   * *Why:* Standard RQ workers rely on `os.fork()`, which is unsupported on Windows and breaks in-memory SQLite fixtures (which cannot be shared across OS process boundaries). In-process execution with session patching allowed 500-job flood tests and retry backoffs to run in milliseconds without requiring external PostgreSQL instances or separate OS daemons.
+

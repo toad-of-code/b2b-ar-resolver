@@ -1,0 +1,173 @@
+import logging
+from datetime import datetime, date, timezone
+from rq.decorators import job
+from rq import Retry
+from backend.core.queue import redis_conn
+from backend.repositories.invoice_repository import InvoiceRepository
+from backend.models.invoice import InvoiceDB
+from backend.models.audit import AuditLogDB
+from backend.state_machine.invoice_machine import B2BInvoice, create_invoice_machine
+from backend.services.intent_parser import parse_client_intent
+from backend.models.schemas import IntentType
+
+logger = logging.getLogger(__name__)
+
+# RQ requires a Retry object for exponential backoff on API failure (Scenario 5.3)
+retry_policy = Retry(max=3, interval=[10, 60, 300])
+
+def _log_audit(session, invoice_id: str, action: str, from_state: str, to_state: str, payload: dict = None):
+    """
+    Helper to append an immutable AuditLogDB entry.
+    """
+    audit = AuditLogDB(
+        invoice_id=invoice_id,
+        action=action,
+        from_state=from_state,
+        to_state=to_state,
+        metadata_payload=payload
+    )
+    session.add(audit)
+    session.flush()
+
+@job('b2b_tasks', connection=redis_conn, timeout=600, retry=retry_policy)
+def process_razorpay_event(webhook_payload: dict):
+    """
+    Processes razorpay `payment.failed` webhooks.
+    """
+    payload_data = webhook_payload.get("payload", {})
+    payment_data = payload_data.get("payment", {}).get("entity", {})
+    invoice_id = payment_data.get("invoice_id")
+    amount = float(payment_data.get("amount", 0)) / 100.0  # Razorpay amount is in paise
+    customer_id = payment_data.get("customer_id", "unknown_customer")
+
+    if not invoice_id:
+        logger.error("No invoice_id found in Razorpay webhook payload.")
+        return
+
+    with InvoiceRepository() as repo:
+        # Fetch with lock
+        invoice_db = repo.get_invoice_with_lock(invoice_id)
+        
+        is_new_invoice = False
+        if not invoice_db:
+            # This is the first time we've seen this invoice fail. Upsert it.
+            logger.info(f"Creating new invoice {invoice_id} from webhook.")
+            invoice_db = InvoiceDB(
+                id=invoice_id,
+                amount=amount,
+                current_state='new',
+                customer_id=customer_id,
+                # In a real app, due_date would be fetched from Razorpay's Invoice API.
+                # For testing time logic, we'll assume it was due exactly today.
+                due_date=datetime.now(timezone.utc)
+            )
+            repo._session.add(invoice_db)
+            repo._session.flush()
+            is_new_invoice = True
+            
+            _log_audit(repo._session, invoice_id, "invoice_created", None, "new", {"event": "payment.failed"})
+
+        old_state = invoice_db.current_state
+
+        # Instantiate the pure python object wrapper
+        due_date_obj = invoice_db.due_date.date() if invoice_db.due_date else date.today()
+        b2b_invoice = B2BInvoice(
+            invoice_id=invoice_db.id,
+            amount=invoice_db.amount,
+            due_date=due_date_obj,
+            current_state=old_state
+        )
+        # Fire transitions based on business rules
+        transition_fired = False
+        action = None
+        
+        try:
+            # Attach state machine
+            machine = create_invoice_machine(b2b_invoice)
+            
+            if old_state in ['new', 'net_30_warning']:
+                if b2b_invoice.is_45_days_overdue(None):
+                    b2b_invoice.escalate_45()
+                    action = "escalate_45"
+                    transition_fired = True
+                elif old_state == 'new' and b2b_invoice.is_30_days_overdue(None):
+                    b2b_invoice.trigger_30_day_warning()
+                    action = "trigger_30_day_warning"
+                    transition_fired = True
+        except Exception as e:
+            logger.error(f"MachineError or transition failed for invoice {invoice_id}: {e}")
+            return
+        
+        # If transition succeeded, commit to DB and Audit Log
+        if transition_fired:
+            new_state = b2b_invoice.state
+            invoice_db.current_state = new_state
+            
+            _log_audit(repo._session, invoice_id, action, old_state, new_state, {"triggered_by": "time_logic"})
+            
+        repo.commit()
+
+@job('b2b_tasks', connection=redis_conn, timeout=600, retry=retry_policy)
+def process_whatsapp_message(webhook_payload: dict):
+    """
+    Processes user replies via WhatsApp.
+    """
+    entries = webhook_payload.get("entry", [])
+    if not entries:
+        return
+        
+    for entry in entries:
+        changes = entry.get("changes", [])
+        for change in changes:
+            value = change.get("value", {})
+            messages = value.get("messages", [])
+            for msg in messages:
+                if msg.get("type") == "text":
+                    raw_text = msg.get("text", {}).get("body", "")
+                    
+                    # Hack: The webhook doesn't inherently contain the invoice_id unless passed in metadata.
+                    # For this implementation, we will extract it from the text or pass it explicitly in testing.
+                    # Assuming we can find the invoice context in our DB (e.g., by matching phone number).
+                    # Here we will just parse the intent for now.
+                    intent_data = parse_client_intent(raw_text)
+                    
+                    # For demonstration, assume invoice_id was mapped. 
+                    # We will mock the invoice_id lookup via a dummy context.
+                    # Let's say it's passed in metadata for testing.
+                    invoice_id = msg.get("context", {}).get("id") 
+                    if not invoice_id:
+                        logger.warning("No context invoice_id found in WhatsApp message.")
+                        return
+                    
+                    with InvoiceRepository() as repo:
+                        invoice_db = repo.get_invoice_with_lock(invoice_id)
+                        if not invoice_db:
+                            logger.error(f"Invoice {invoice_id} not found for WhatsApp reply.")
+                            continue
+                            
+                        old_state = invoice_db.current_state
+                        due_date_obj = invoice_db.due_date.date() if invoice_db.due_date else date.today()
+                        
+                        b2b_invoice = B2BInvoice(
+                            invoice_id=invoice_db.id,
+                            amount=invoice_db.amount,
+                            due_date=due_date_obj,
+                            current_state=old_state
+                        )
+                        try:
+                            machine = create_invoice_machine(b2b_invoice)
+                            
+                            if intent_data.intent_type == IntentType.DISPUTE or intent_data.is_angry:
+                                b2b_invoice.dispute_raised()
+                                invoice_db.current_state = b2b_invoice.state
+                                _log_audit(repo._session, invoice_id, "dispute_raised", old_state, b2b_invoice.state, {"intent": intent_data.model_dump()})
+                            
+                            elif intent_data.intent_type == IntentType.PROMISE_TO_PAY:
+                                b2b_invoice.receive_promise()
+                                invoice_db.current_state = b2b_invoice.state
+                                _log_audit(repo._session, invoice_id, "receive_promise", old_state, b2b_invoice.state, {"intent": intent_data.model_dump()})
+                                
+                        except Exception as e:
+                            logger.error(f"Transition failed on Intent {intent_data.intent_type} for {invoice_id}: {e}")
+                            
+                        repo.commit()
