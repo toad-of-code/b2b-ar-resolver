@@ -37,3 +37,21 @@ This document tracks all the temporary mock data, boilerplate code, and simulate
 * **What it is:** `class B2BInvoice(object):`
 * **Current Mock Behavior:** In Phase 2, we are using a standalone, plain Python class to represent the invoice so we can test the `transitions` state machine in pure memory isolation. 
 * **Future Replacement:** In Phase 5 (The End-to-End Worker Engine), we will merge this logic with Phase 1, meaning the state machine will directly wrap the actual SQLAlchemy `InvoiceDB` database model rather than this isolated mock object.
+
+## 7. The LLM Failure Fallback (Zero Trust Mock)
+**Location:** `backend/services/intent_parser.py`
+* **What it is:** The `except Exception as e:` block returning `B2BUserIntent(intent_type=IntentType.UNKNOWN, ...)`.
+* **Current Mock Behavior:** If the HuggingFace API is down, rate-limits us, or the model refuses to output strict JSON, we swallow the error and return a safe mock `UNKNOWN` intent rather than crashing the worker. This forces the downstream state machine to safely default to a Hard Lock.
+* **Future Replacement:** In a production environment, this fallback will remain, but the exception will also trigger a critical alerting pipeline (e.g., Sentry, PagerDuty, or Slack) to inform the DevOps team that the primary NLP engine is degrading.
+
+## 8. Hugging Face Free-Tier Token
+**Location:** `backend/services/intent_parser.py` -> `HF_TOKEN`
+* **What it is:** The API key loaded via `os.getenv("HUGGINGFACE_API_KEY")`.
+* **Current Mock Behavior:** During local development, this utilizes a free-tier Hugging Face Serverless endpoint which is prone to cold starts and strict rate limits. 
+* **Future Replacement:** Production deployment will switch the InferenceClient to point towards a Dedicated Hugging Face Inference Endpoint or Azure OpenAI with guaranteed SLAs, zero cold starts, and securely managed secrets.
+
+## 9. Single Primary Intent Limitation
+**Location:** `backend/models/schemas.py` -> `B2BUserIntent`
+* **What it is:** The `intent_type` field is defined as a single `IntentType` enum value.
+* **Current Mock Behavior:** We artificially force the LLM to choose only the *primary* intent of a message, ignoring secondary intents if a client sends a complex multi-part email (e.g., both a dispute and a partial payment offer).
+* **Future Replacement:** The schema will be upgraded to `intent_types: List[IntentType]` to support multi-intent classification, paired with a more complex state machine capable of resolving competing intent priorities.

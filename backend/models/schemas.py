@@ -1,0 +1,30 @@
+from pydantic import BaseModel, Field
+from typing import Optional
+from enum import Enum
+
+class IntentType(str, Enum):
+    PROMISE_TO_PAY = "PROMISE_TO_PAY"
+    MISSING_PO = "MISSING_PO"
+    DISPUTE = "DISPUTE"
+    PARTIAL_PAYMENT = "PARTIAL_PAYMENT"
+    LEDGER_CONFLICT = "LEDGER_CONFLICT"
+    PAYMENT_METHOD_CONSTRAINT = "PAYMENT_METHOD_CONSTRAINT"
+    UNKNOWN = "UNKNOWN"
+
+class B2BUserIntent(BaseModel):
+    intent_type: IntentType = Field(
+        ..., 
+        description="The classified intent of the user's message."
+    )
+    extracted_amount: Optional[float] = Field(
+        None, 
+        description="Any payment amount mentioned by the user."
+    )
+    promise_date: Optional[str] = Field(
+        None, 
+        description="The date the user promises to pay (if applicable), formatted as a string."
+    )
+    is_angry: bool = Field(
+        False, 
+        description="Whether the user exhibits a very angry, hostile, or frustrated sentiment."
+    )
