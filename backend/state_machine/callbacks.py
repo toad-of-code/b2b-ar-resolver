@@ -1,7 +1,10 @@
 import logging
 from transitions import EventData
+from backend.services.whatsapp_adapter import WhatsAppService
 
 logger = logging.getLogger(__name__)
+
+whatsapp_service = WhatsAppService()
 
 def on_enter_net_30_warning(event: EventData):
     """
@@ -10,6 +13,23 @@ def on_enter_net_30_warning(event: EventData):
     """
     invoice = event.model
     logger.info(f"Invoice {invoice.invoice_id} entered net_30_warning. Triggering WhatsApp/Email reminder.")
+    
+    # Extract phone or use default dummy
+    phone = getattr(invoice, 'customer_phone', '919876543210')
+    
+    whatsapp_service.send_template(
+        invoice_id=invoice.invoice_id,
+        recipient_id=phone,
+        template_name="payment_reminder_v1",
+        components=[
+            {
+                "type": "button",
+                "sub_type": "url",
+                "index": "0",
+                "parameters": [{"type": "text", "text": invoice.invoice_id}]
+            }
+        ]
+    )
 
 def on_enter_net_45_escalation(event: EventData):
     """
@@ -18,6 +38,14 @@ def on_enter_net_45_escalation(event: EventData):
     """
     invoice = event.model
     logger.info(f"Invoice {invoice.invoice_id} entered net_45_escalation. MSMED rules apply.")
+    
+    phone = getattr(invoice, 'customer_phone', '919876543210')
+    whatsapp_service.send_template(
+        invoice_id=invoice.invoice_id,
+        recipient_id=phone,
+        template_name="escalation_msmed_v1",
+        components=[]
+    )
 
 def on_enter_promise_to_pay_hold(event: EventData):
     """

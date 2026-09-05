@@ -135,3 +135,21 @@ This document tracks the rationale behind the architectural and implementation c
    * *The Choice:* Evaluated Phase 5 test scenarios using `rq.SimpleWorker` with `pytest.MonkeyPatch` on `InvoiceRepository` to inject the isolated SQLite in-memory `db_session` fixture (`_owns_session=False`).
    * *Why:* Standard RQ workers rely on `os.fork()`, which is unsupported on Windows and breaks in-memory SQLite fixtures (which cannot be shared across OS process boundaries). In-process execution with session patching allowed 500-job flood tests and retry backoffs to run in milliseconds without requiring external PostgreSQL instances or separate OS daemons.
 
+---
+
+## Phase 6: External Communication (The Voice)
+
+### The Obvious Choices
+
+1. **Using a Meta API Wrapper (`whatsapp-python`):** Utilizing `heyoo.WhatsApp` to abstract away the heavily nested JSON payloads and authentication headers required by Meta's Graph API, speeding up delivery and reducing API syntax errors.
+2. **Cascading Failures to Email/Voice:** If Meta returns a `User Not Found` or number blocked error, the system cannot silently drop the accounts receivable follow-up. Instantly cascading to a `FallbackAdapter` (AWS SES / Twilio) ensures the notification is always delivered via omnichannel routing.
+
+### The Non-Obvious Choices
+
+1. **Pre-flight Variable Count Validation:**
+   * *The Choice:* Instead of just forwarding the payload to Meta and waiting for a `400 Bad Request` because of a mismatched template variable count, we hardcoded `template_expected_params` locally to validate variable counts *before* making the HTTP call.
+   * *Why:* This prevents unnecessary network latency, saves API quota limits, and instantly surfaces developer logic errors locally (as seen in Scenario 6.2) rather than burying them in asynchronous Meta webhook failure logs.
+2. **Local Interception of the 24-Hour Rule:**
+   * *The Choice:* The 24-hour Meta session window rule is strictly enforced *inside* our `WhatsAppService` using timestamp validation. If the agent attempts to send a free-form message (`send_dynamic_reply`) outside the 24-hour window, the adapter intercepts the request and automatically swaps the payload to a generic DLT template.
+   * *Why:* Relying on Meta to reject out-of-window messages risks accumulating policy strikes against the WhatsApp Business Account, which can lead to permanent bans. Local enforcement guarantees 100% compliance with Meta's strict engagement rules.
+

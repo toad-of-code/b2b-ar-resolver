@@ -11,3 +11,8 @@ fastapi
 uvicorn
 rq
 redis
+huggingface_hub
+whatsapp-python
+boto3
+twilio
+razorpay

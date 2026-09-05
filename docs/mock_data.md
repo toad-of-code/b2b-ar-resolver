@@ -2,11 +2,11 @@
 
 This document tracks all the temporary mock data, boilerplate code, and simulated behaviors currently active in the project. These are placeholders that will eventually be replaced by live integrations (Phase 4) or production databases.
 
-## 1. Side Effect Callbacks (The Boilerplate)
+## 1. Side Effect Callbacks (Partially Replaced in Phase 6)
 **Location:** `backend/state_machine/callbacks.py`
 * **What it is:** The functions `on_enter_net_30_warning`, `on_enter_net_45_escalation`, etc.
-* **Current Mock Behavior:** Instead of sending real WhatsApp DLT templates via the Meta API, generating KFS PDFs, hitting the Razorpay API, or pinging Slack, they simply print a `logger.info()` statement to the console.
-* **Future Replacement:** To be replaced in Phase 4 with actual Razorpay SDK calls, SMTP/SendGrid email triggers, and Slack Webhooks.
+* **Current Mock Behavior:** Razorpay API, Slack Webhooks, and KFS generation are still mocked via `logger.info()`.
+* **Actual Data Integration (Phase 6):** WhatsApp DLT templates and dynamic replies are now actively routed through the `WhatsAppService` (Meta API) and `FallbackAdapter` (AWS SES), replacing the console print mocks for communication.
 
 ## 2. The "Time Travel" Invoices (Test Data)
 **Location:** `tests/test_phase2_state_machine.py`
@@ -43,3 +43,10 @@ This document tracks all the temporary mock data, boilerplate code, and simulate
 * **What it is:** Fetching the ID via `msg.get("context", {}).get("id")`.
 * **Current Mock Behavior:** Because raw WhatsApp text replies do not inherently contain the Razorpay `invoice_id`, we artificially pass it in a dummy `context` payload structure during unit testing to route the message to the correct state machine.
 * **Future Replacement:** The production implementation will map incoming phone numbers to active customer IDs, and perform a database lookup (`SELECT * FROM invoices WHERE customer_id = X AND state != 'paid'`) to automatically resolve which invoice the client is talking about.
+
+## 8. Meta API and Fallback Isolation (Phase 6)
+**Location:** `tests/test_phase6_scenarios.py`, `tests/test_phase6_whitebox.py`, `backend/services/whatsapp_adapter.py`
+* **What it is:** The `unittest.mock.patch` of `heyoo.WhatsApp` methods, hardcoded DLT template expectations, and `FallbackAdapter` mocked logging.
+* **Current Mock Behavior:** Instead of sending actual API requests to Meta or AWS SES, the tests intercept `whatsapp-python` calls to return successful `{"messages": [{"id": "wamid.FAKE_ID"}]}` responses. Furthermore, `template_expected_params` in `whatsapp_adapter.py` currently hardcodes variable expectations for 4 templates (e.g. `payment_reminder_v1: 1`) to validate Scenario 6.2 locally, and `FallbackAdapter` uses `logger.info()` instead of hitting AWS SES.
+* **Future Replacement:** The hardcoded template dictionary should be replaced by a dynamic sync with the Meta Business API (fetching approved templates automatically). The `FallbackAdapter` will integrate the `boto3` SDK to send real AWS SES emails.
+

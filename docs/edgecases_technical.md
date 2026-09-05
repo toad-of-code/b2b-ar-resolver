@@ -169,3 +169,28 @@ This document strictly tracks the technical edge cases, potential failure points
 3. **Database Session Patching for In-Process Workers**
    * *The Edge Case:* `InvoiceRepository` establishes new DB sessions by default. When running `rq.SimpleWorker` in unit tests (which executes in the same process), the worker attempted to open real DB connections instead of using the isolated SQLite in-memory fixture.
    * *Resolution:* Used `pytest.MonkeyPatch.context()` to temporarily swap the `InvoiceRepository` class inside the worker's namespace with a mock repository that injects the shared `db_session` fixture and suppresses the session closure routine (`_owns_session = False`).
+
+---
+
+## Phase 6: External Communication (The Voice)
+
+### Anticipated
+
+1. **24-Hour Session Violation (WhatsApp)**
+   * *The Edge Case:* The system attempts to send a free-form dynamic text reply via WhatsApp to a B2B client who hasn't interacted with the agent in over 24 hours. Meta's Graph API will instantly reject this request with a policy error.
+   * *Mitigation:* Before sending any dynamic text, the `WhatsAppService` queries the `AuditLogDB` for the timestamp of the last client reply. If the delta is > 24 hours, the system blocks the dynamic text and automatically swaps to sending an approved DLT template instead.
+
+2. **Unregistered Numbers and Meta API Fallbacks**
+   * *The Edge Case:* The B2B contact number on file does not have an active WhatsApp account, or the user has blocked the business. Meta throws a `User Not Found` exception.
+   * *Mitigation:* Wrap all `whatsapp-python` API calls in `try/except` blocks. If Meta rejects the delivery, the system catches the exception and immediately cascades the message to the `FallbackAdapter` (AWS SES Email or Twilio Voice) to ensure delivery.
+
+3. **Template Parameter Mismatch**
+   * *The Edge Case:* The state machine attempts to send a pre-approved DLT template (e.g., `payment_reminder_v1`) but passes incorrectly formatted variables or the wrong number of parameters, causing Meta to reject the template payload.
+   * *Mitigation:* Enforce strict parameter mapping in `WhatsAppService.send_template()`, utilizing Pydantic models to validate the number and type of variables before sending the HTTP request to Meta.
+
+### Discovered During Build
+
+1. **Pre-Flight Validation Blocking Fallback Tests**
+   * *The Edge Case:* While writing `test_scenario_6_3_multi_channel_fallback_cascade` (which tests cascading to Email when Meta returns a failure), the test unexpectedly failed with a `ValueError` instead of triggering the fallback logic.
+   * *Resolution:* Because we implemented a strict template variable check (Scenario 6.2) *before* making the Meta API call, the test failed our internal validation first due to missing dummy variables. We resolved this by explicitly injecting a mock component payload into the test, proving that even simulated external API failures must fully satisfy our system's internal strict typing rules before they can execute.
+
