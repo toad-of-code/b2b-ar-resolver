@@ -16,9 +16,9 @@
     A comprehensive B2B collections and AR reconciliation agent designed to handle payment negotiations dynamically.
     <br />
     <br />
-    <a href="https://github.com/github_username/repo_name/issues/new?labels=bug&template=bug_report.md">Report Bug</a>
+    <a href="https://github.com/toad-of-code/b2b-ar-resolver/issues/new?labels=bug&template=bug_report.md">Report Bug</a>
     ·
-    <a href="https://github.com/github_username/repo_name/issues/new?labels=enhancement&template=feature_request.md">Request Feature</a>
+    <a href="https://github.com/toad-of-code/b2b-ar-resolver/issues/new?labels=enhancement&template=feature_request.md">Request Feature</a>
   </p>
 </div>
 
@@ -221,7 +221,7 @@ The magic happens via webhooks when customers reply. Simulate a WhatsApp respons
 - [/] Omnichannel Hinglish Voice Recovery
 - [ ] B2B SaaS Mandate Retry Sequencer
 
-See the [open issues](https://github.com/github_username/repo_name/issues) for a full list of proposed features (and known issues).
+See the [open issues](https://github.com/toad-of-code/b2b-ar-resolver/issues) for a full list of proposed features (and known issues).
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -266,22 +266,22 @@ This project is made possible thanks to several incredible open source projects:
 ## Contact
 Rahul Roy - rroy23133@gmail.com
 
-Project Link: [https://github.com/github_username/repo_name](https://github.com/github_username/repo_name)
+Project Link: [https://github.com/toad-of-code/b2b-ar-resolver](https://github.com/toad-of-code/b2b-ar-resolver)
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- MARKDOWN LINKS & IMAGES -->
 <!-- https://www.markdownguide.org/basic-syntax/#reference-style-links -->
-[contributors-shield]: https://img.shields.io/github/contributors/github_username/repo_name.svg?style=for-the-badge
-[contributors-url]: https://github.com/github_username/repo_name/graphs/contributors
-[forks-shield]: https://img.shields.io/github/forks/github_username/repo_name.svg?style=for-the-badge
-[forks-url]: https://github.com/github_username/repo_name/network/members
-[stars-shield]: https://img.shields.io/github/stars/github_username/repo_name.svg?style=for-the-badge
-[stars-url]: https://github.com/github_username/repo_name/stargazers
-[issues-shield]: https://img.shields.io/github/issues/github_username/repo_name.svg?style=for-the-badge
-[issues-url]: https://github.com/github_username/repo_name/issues
-[license-shield]: https://img.shields.io/github/license/github_username/repo_name.svg?style=for-the-badge
-[license-url]: https://github.com/github_username/repo_name/blob/master/LICENSE
+[contributors-shield]: https://img.shields.io/github/contributors/toad-of-code/b2b-ar-resolver.svg?style=for-the-badge
+[contributors-url]: https://github.com/toad-of-code/b2b-ar-resolver/graphs/contributors
+[forks-shield]: https://img.shields.io/github/forks/toad-of-code/b2b-ar-resolver.svg?style=for-the-badge
+[forks-url]: https://github.com/toad-of-code/b2b-ar-resolver/network/members
+[stars-shield]: https://img.shields.io/github/stars/toad-of-code/b2b-ar-resolver.svg?style=for-the-badge
+[stars-url]: https://github.com/toad-of-code/b2b-ar-resolver/stargazers
+[issues-shield]: https://img.shields.io/github/issues/toad-of-code/b2b-ar-resolver.svg?style=for-the-badge
+[issues-url]: https://github.com/toad-of-code/b2b-ar-resolver/issues
+[license-shield]: https://img.shields.io/github/license/toad-of-code/b2b-ar-resolver.svg?style=for-the-badge
+[license-url]: https://github.com/toad-of-code/b2b-ar-resolver/blob/master/LICENSE
 
 [Next.js]: https://img.shields.io/badge/next.js-000000?style=for-the-badge&logo=nextdotjs&logoColor=white
 [Next-url]: https://nextjs.org/
