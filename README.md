@@ -174,10 +174,12 @@ To get a local copy up and running, follow these simple steps.
    pip install -r requirements.txt
    ```
 3. Setup `.env` file from `.env.example` if available.
-4. Run the server:
+4. Run the server (from the repository root directory to ensure module path resolution):
    ```bash
-   uvicorn main:app --reload --port 8000
+   # From project root directory
+   uvicorn backend.main:app --reload --port 8000
    ```
+   *(If you are currently inside `backend/`, navigate back to root with `cd ..` before running)*
 
 #### Frontend Setup
 
