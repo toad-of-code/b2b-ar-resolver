@@ -1,20 +1,37 @@
-# --- Existing Custom Ignores ---
+# =========================
+# Custom / Project Specific
+# =========================
 .agents
 docs_kb
 image.png
 market_analysis_verification.md
 impl_stuff.md
+postman
+.postman
+walkthrough*.md
+*bugs*.md
+.env
+*audit*.md
 
 # =========================
-# Standard Python Template
+# OS / IDE Specific
 # =========================
+.DS_Store
+.vscode/
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
 
+# =========================
+# Python / Backend
+# =========================
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
 *$py.class
-
-# C extensions
 *.so
 
 # Distribution / packaging
@@ -38,8 +55,6 @@ share/python-wheels/
 MANIFEST
 
 # PyInstaller
-#  Usually these files are written by a python script from a template
-#  before PyInstaller builds the exe, so as to inject date/other infos into it.
 *.manifest
 *.spec
 
@@ -69,16 +84,14 @@ venv/
 ENV/
 env.bak/
 venv.bak/
-.env
 
-# SQLite databases
+# Databases
 *.sqlite3
 razorpay_agent.db
 
 # =========================
-# Standard Node.js / React Template
+# Node.js / Frontend
 # =========================
-
 # Logs
 logs
 *.log
@@ -104,20 +117,3 @@ jspm_packages/
 # Next.js build output
 .next/
 out/
-build/
-
-# IDEs and OS specific
-.DS_Store
-.vscode/
-.idea/
-*.suo
-*.ntvs*
-*.njsproj
-*.sln
-*.sw?
-
-postman
-.postman
-
-walkthrough*.md
-*bugs*.md
