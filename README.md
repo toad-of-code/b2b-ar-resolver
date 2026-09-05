@@ -10,7 +10,7 @@
 <!-- PROJECT LOGO -->
 <br />
 <div align="center">
-  <h3 align="center">Razorpay Hackathon Project: B2B AR-Resolver</h3>
+  <h3 align="center">Razorpay Buildathon Project: B2B AR-Resolver</h3>
 
   <p align="center">
     A comprehensive B2B collections and AR reconciliation agent designed to handle payment negotiations dynamically.
@@ -63,7 +63,7 @@
 <!-- ABOUT THE PROJECT -->
 ## About The Project
 
-Welcome to our Razorpay Hackathon project! We've built a High-Value B2B Collections Agent—a smart assistant for Accounts Receivable. Instead of generic reminders, it enforces regulatory cadences (like Net-30), negotiates partial payments via WhatsApp, tracks promised payment dates, and reconciles messy ledgers automatically.
+Welcome to our Razorpay Buildathon project! We've built a High-Value B2B Collections Agent—a smart assistant for Accounts Receivable. Instead of generic reminders, it enforces regulatory cadences (like Net-30), negotiates partial payments via WhatsApp, tracks promised payment dates, and reconciles messy ledgers automatically.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
