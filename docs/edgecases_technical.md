@@ -194,3 +194,42 @@ This document strictly tracks the technical edge cases, potential failure points
    * *The Edge Case:* While writing `test_scenario_6_3_multi_channel_fallback_cascade` (which tests cascading to Email when Meta returns a failure), the test unexpectedly failed with a `ValueError` instead of triggering the fallback logic.
    * *Resolution:* Because we implemented a strict template variable check (Scenario 6.2) *before* making the Meta API call, the test failed our internal validation first due to missing dummy variables. We resolved this by explicitly injecting a mock component payload into the test, proving that even simulated external API failures must fully satisfy our system's internal strict typing rules before they can execute.
 
+---
+
+## Phase 7: Core Business Logic & Specific Features
+
+### Anticipated
+
+1. **SDK Rate Limits and API Throttling**
+   * *The Edge Case:* Creating many virtual accounts or payment links during an End-of-Month (EOM) billing spike exceeds the Razorpay API rate limit, leading to `429 Too Many Requests` errors and failed recovery actions.
+   * *Mitigation:* Wrapping all Razorpay SDK calls (e.g., `generate_virtual_account()`, `create_partial_payment_link()`) in an exponential backoff retry loop with jitter to gracefully handle temporary rate limits without failing the background job.
+
+2. **Ledger Race Conditions (Offline Verification)**
+   * *The Edge Case:* An offline NEFT/RTGS payment settles into a Smart Collect Virtual Account exactly when a scheduled dunning webhook fires. The system might incorrectly transition to an escalation state while simultaneously receiving the payment settlement webhook.
+   * *Mitigation:* Mandating pessimistic row-level locking (`SELECT ... FOR UPDATE`) during Smart Collect offline verification to ensure the invoice row is securely locked before evaluating and marking it as paid, preventing parallel transitions.
+
+3. **Invalid Partial Payment Amounts**
+   * *The Edge Case:* The LLM extracts a partial payment amount that exceeds the original invoice total or is less than the minimum allowed Razorpay payment limit (e.g., ₹1). Attempting to create a payment link for this amount crashes the Razorpay API.
+   * *Mitigation:* Implementing strict domain validations in `create_partial_payment_link(amount)`. If `amount <= 0` or `amount > remaining_balance`, the system rejects the request and defaults to sending a link for the full remaining balance or requests clarification from the user.
+
+4. **Multi-Stakeholder Routing Failures**
+   * *The Edge Case:* A client replies with a new contact for payment (`PAYMENT_CONTACT_UPDATE`), but the provided email is syntactically invalid or the routing fails to deliver, stalling the recovery process.
+   * *Mitigation:* Using Pydantic to strictly validate the extracted email address format before updating the database, and triggering a fallback alert to the Account Manager if the automated email forward logic fails.
+
+### Discovered During Build
+
+1. **`PAYMENT_CONTACT_UPDATE` Intent Missing from Schema**
+   * *The Edge Case:* When implementing Scenario 7.4 (Multi-Stakeholder Routing), the `IntentType` enum in `schemas.py` did not include a `PAYMENT_CONTACT_UPDATE` variant. The `process_whatsapp_message` task's `else` branch silently treated all unmapped intents — including legitimate contact-update requests — as `UNKNOWN`, triggering the Zero Trust Hard Lock and freezing the invoice in `legal_dispute` instead of forwarding it.
+   * *Resolution:* Added `PAYMENT_CONTACT_UPDATE` to the `IntentType` enum, added a `contact_email` optional field to `B2BUserIntent`, and implemented explicit handling in both `intent_parser.py` (DEMO_MODE regex extraction) and `tasks.py` (audit log + `FallbackAdapter.send_email` dispatch). The Hard Lock now only fires for genuinely unmapped intents.
+
+2. **Double-Crediting on Concurrent Offline NEFT Settlements**
+   * *The Edge Case:* While implementing Scenario 7.1, we discovered that `SmartCollectService` had no method to actually reconcile an offline payment against the database. The `generate_virtual_account()` method only *created* the virtual account — there was no code path to handle the incoming `virtual_account.credited` webhook and mark the invoice as `paid` with race-condition protection.
+   * *Resolution:* Implemented `reconcile_offline_payment()` in `SmartCollectService`, which acquires a pessimistic row lock via `get_invoice_with_lock()`, checks `current_state == "paid"` before updating, and records separate audit entries (`smart_collect_settled` vs. `duplicate_offline_payment_prevented`) so the second concurrent payment is safely rejected rather than double-credited.
+
+3. **`mocker.patch` Context Manager Returning `None` in Scenario 7.4**
+   * *The Edge Case:* The initial implementation of `test_scenario_7_4_multi_stakeholder_routing` used `with mocker.patch(...) as mock_repo_cls:` to swap the `InvoiceRepository`. This returned `None` instead of a `MagicMock` because `pytest-mock`'s `mocker.patch` already manages teardown automatically — using it as a context manager is redundant and produces unexpected behavior.
+   * *Resolution:* Replaced the `with` block with a direct `mocker.patch("backend.workers.tasks.InvoiceRepository", side_effect=lambda: MockRepo())` call, allowing `pytest-mock` to manage the mock lifecycle correctly. The `MockRepo` subclass injects the test's `db_session` and sets `_owns_session = False` to prevent the session from being closed prematurely.
+
+4. **`razorpay` Module Not Installed — Silent Collection Errors**
+   * *The Edge Case:* The `razorpay` pip package was listed in `requirements.txt` but was not installed in the local environment. When pytest attempted to collect `test_phase7_smart_collect.py` and `test_phase7_invoice_splitter.py`, both files failed at import time with `ModuleNotFoundError: No module named 'razorpay'`, silently skipping all 6 tests while the rest of the suite passed, giving a false sense of full coverage.
+   * *Resolution:* Ran `pip install razorpay` to resolve the missing dependency. This highlights the importance of running `pip install -r requirements.txt` after cloning the project, and confirms that the Razorpay SDK v2.0.1 is required for both the Smart Collect and Invoice Splitter service modules.

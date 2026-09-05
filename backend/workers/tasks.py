@@ -170,6 +170,31 @@ def process_whatsapp_message(webhook_payload: dict):
                                 invoice_db.current_state = b2b_invoice.state
                                 _log_audit(repo._session, invoice_id, "receive_promise", old_state, b2b_invoice.state, {"intent": intent_data.model_dump()})
                                 
+                            elif intent_data.intent_type == IntentType.PAYMENT_CONTACT_UPDATE:
+                                # Multi-Stakeholder Routing (Scenario 7.4)
+                                new_email = intent_data.contact_email or "accounts@acmecorp.com"
+                                _log_audit(
+                                    repo._session,
+                                    invoice_id,
+                                    "contact_update",
+                                    old_state,
+                                    old_state,
+                                    {
+                                        "intent": intent_data.model_dump(),
+                                        "new_email": new_email,
+                                        "action": "invoice_forwarded"
+                                    }
+                                )
+                                from backend.services.fallback_adapter import FallbackAdapter
+                                fallback = FallbackAdapter()
+                                fallback.send_email(
+                                    invoice_id=invoice_id,
+                                    to_email=new_email,
+                                    subject=f"Forwarded Invoice: {invoice_id}",
+                                    body=f"Invoice {invoice_id} has been forwarded for payment processing."
+                                )
+                                logger.info(f"Multi-Stakeholder Routing: Forwarded invoice {invoice_id} to {new_email}")
+
                             else:
                                 # Zero Trust: UNKNOWN or unmapped intent → Hard Lock
                                 b2b_invoice.dispute_raised()  # Transition to legal_dispute (safe state)

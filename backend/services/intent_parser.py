@@ -58,6 +58,11 @@ def parse_client_intent(raw_text: str, invoice_context: str = "") -> B2BUserInte
             return B2BUserIntent(intent_type=IntentType.DISPUTE, is_angry=True, extracted_amount=None, promise_date=None)
         elif "pay" in raw_lower or "friday" in raw_lower:
             return B2BUserIntent(intent_type=IntentType.PROMISE_TO_PAY, is_angry=False, extracted_amount=45000.0, promise_date="next friday")
+        elif "send" in raw_lower or "@" in raw_lower or "forward" in raw_lower or "contact" in raw_lower:
+            import re
+            email_match = re.search(r'[\w\.-]+@[\w\.-]+', raw_text)
+            email = email_match.group(0) if email_match else "accounts@acmecorp.com"
+            return B2BUserIntent(intent_type=IntentType.PAYMENT_CONTACT_UPDATE, is_angry=False, contact_email=email)
         else:
             return B2BUserIntent(intent_type=IntentType.UNKNOWN, is_angry=False, extracted_amount=None, promise_date=None)
 

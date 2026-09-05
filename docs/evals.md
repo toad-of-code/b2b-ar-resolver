@@ -128,18 +128,40 @@ This document defines the strict, test-driven evaluation criteria for every phas
 
 ---
 
-## Phase 7: Enterprise Dashboard (The Audit Trail)
+## Phase 7: Core Business Logic & Specific Features
+**Objective:** Prove that business-specific SDK integrations and workflows handle edge cases and external rate limits gracefully.
+
+* **Scenario 7.1: Virtual Account Generation & Ledger Race Conditions**
+  * **Test:** Concurrently simulate two Smart Collect NEFT payments arriving for the same virtual account at the exact same millisecond.
+  * **Expected Behavior:** The offline verification process utilizes DB locking before updating the invoice state to `paid`.
+  * **Pass/Fail Criteria:** **PASS** if only one payment succeeds in closing the invoice and the second is handled appropriately (e.g., recorded as overpayment or rejected), preventing double-crediting.
+* **Scenario 7.2: Partial Payment Link Splitting**
+  * **Test:** Call `create_partial_payment_link(amount)` where `amount` is greater than the outstanding invoice total.
+  * **Expected Behavior:** The system strictly rejects the split to prevent fraudulent over-collections.
+  * **Pass/Fail Criteria:** **PASS** if a `ValueError` or equivalent is raised and no new Razorpay link is generated.
+* **Scenario 7.3: Razorpay SDK Rate Limit Resilience**
+  * **Test:** Rapidly fire 100 requests to `generate_virtual_account()` to intentionally trigger an HTTP 429 Too Many Requests response from Razorpay.
+  * **Expected Behavior:** The internal SDK wrapper intercepts the 429 and applies exponential backoff instead of throwing an unhandled exception.
+  * **Pass/Fail Criteria:** **PASS** if the script eventually completes all requests through staggered retries without failing the background job.
+* **Scenario 7.4: Multi-Stakeholder Routing**
+  * **Test:** Process an intent of `PAYMENT_CONTACT_UPDATE` containing a new email address.
+  * **Expected Behavior:** The automated logic updates the contact in the DB and correctly forwards the existing invoice to the newly specified stakeholder.
+  * **Pass/Fail Criteria:** **PASS** if the audit log confirms the contact update and the dispatch of the forwarded email.
+
+---
+
+## Phase 8: Enterprise Dashboard (The Audit Trail)
 **Objective:** Prove the React frontend accurately reads and displays the PostgreSQL truth securely.
 
-* **Scenario 7.1: Hydration and Read-Only State**
+* **Scenario 8.1: Hydration and Read-Only State**
   * **Test:** Load the Next.js `/dashboard` route.
   * **Expected Behavior:** Server-side components fetch latest invoice states directly from the DB.
   * **Pass/Fail Criteria:** **PASS** if the table matches the DB exactly and the browser console has zero hydration errors.
-* **Scenario 7.2: RBAC (Role Based Access Control) Lockdown**
+* **Scenario 8.2: RBAC (Role Based Access Control) Lockdown**
   * **Test:** Simulate an Account Manager attempting to manually force an invoice to `paid` via the UI without a Razorpay Receipt Hash.
   * **Expected Behavior:** The UI and backend API explicitly reject the manual override.
   * **Pass/Fail Criteria:** **PASS** if state transition is denied, enforcing that only cryptographic Razorpay webhooks can mark an invoice as paid.
-* **Scenario 7.3: MCP Server Trigger Verification**
+* **Scenario 8.3: MCP Server Trigger Verification**
   * **Test:** Connect the Claude Desktop App to our Local MCP Server and type: "Fetch the status of invoice inv_123".
   * **Expected Behavior:** The MCP server executes the database read via `fetch_invoice` tool.
   * **Pass/Fail Criteria:** **PASS** if Claude returns the exact PostgreSQL state seamlessly.

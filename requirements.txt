@@ -6,6 +6,8 @@ psycopg2-binary==2.9.10
 transitions==0.9.3
 instructor==1.16.0
 pytest==9.1.1
+pytest-asyncio
+pytest-mock
 python-dotenv
 fastapi
 uvicorn
@@ -16,3 +18,4 @@ whatsapp-python
 boto3
 twilio
 razorpay
+mcp

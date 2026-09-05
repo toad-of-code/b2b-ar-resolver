@@ -50,3 +50,44 @@ This document tracks all the temporary mock data, boilerplate code, and simulate
 * **Current Mock Behavior:** Instead of sending actual API requests to Meta or AWS SES, the tests intercept `whatsapp-python` calls to return successful `{"messages": [{"id": "wamid.FAKE_ID"}]}` responses. Furthermore, `template_expected_params` in `whatsapp_adapter.py` currently hardcodes variable expectations for 4 templates (e.g. `payment_reminder_v1: 1`) to validate Scenario 6.2 locally, and `FallbackAdapter` uses `logger.info()` instead of hitting AWS SES.
 * **Future Replacement:** The hardcoded template dictionary should be replaced by a dynamic sync with the Meta Business API (fetching approved templates automatically). The `FallbackAdapter` will integrate the `boto3` SDK to send real AWS SES emails.
 
+## 9. Razorpay SDK Client Mock (Phase 7)
+**Location:** `tests/test_phase7_smart_collect.py`, `tests/test_phase7_invoice_splitter.py`
+* **What it is:** A `MagicMock()` injected as `razorpay_client` into `SmartCollectService` and `InvoiceSplitterService` to avoid calling the live Razorpay API during tests.
+* **Current Mock Behavior:**
+  * `mock_client.virtual_account.create` returns `{"id": "va_12345", "status": "active"}` to simulate a successful Smart Collect Virtual Account creation.
+  * `mock_client.payment_link.create` returns `{"id": "plink_123", "short_url": "https://rzp.io/i/123"}` to simulate a successful partial payment link creation.
+  * Retry tests use `side_effect` lists to simulate sequential failures (e.g., `[Exception("Rate limit"), Exception("Timeout"), {"id": "va_12345"}]`) followed by a success, verifying the exponential backoff logic.
+  * `time.sleep` is patched via `mocker.patch("time.sleep")` to eliminate wait times during retry tests.
+* **Future Replacement:** In production, the services use the real `razorpay.Client` authenticated via `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` from the `.env` file. No mocks are needed at runtime.
+
+## 10. Billing Engine Hardcoded RBI Rate (Phase 7)
+**Location:** `backend/services/billing_engine.py`, `tests/test_phase7_billing_engine.py`
+* **What it is:** The `repo_rate` parameter defaulting to `settings.RBI_REPO_RATE` (currently `6.5`), and test cases using hardcoded mathematical expectations.
+* **Current Mock Behavior:** Tests pass `repo_rate=6.5` explicitly and validate exact interest calculations:
+  * `₹1,00,000` principal at 50 days overdue → `₹2,671.23` penal charges (19.5% annual, simple interest).
+  * `₹1,00,000` principal at 60 days overdue → `₹3,205.48` penal charges.
+  * Invoices under 45 days overdue return `₹0.0` (MSMED Act grace period).
+* **Future Replacement:** The `RBI_REPO_RATE` should be fetched dynamically from the RBI's official rate announcements or a dedicated financial data API, since the repo rate changes periodically (e.g., during RBI MPC meetings).
+
+## 11. MCP Client Session Mock (Phase 7)
+**Location:** `tests/test_phase7_mcp_client.py`
+* **What it is:** An `AsyncMock()` injected directly as `client._session` on `RazorpayMCPClient` to avoid establishing a real SSE connection to `https://mcp.razorpay.com/mcp`.
+* **Current Mock Behavior:**
+  * `mock_session.call_tool("create_payment_link", ...)` returns `{"id": "plink_123", "short_url": "https://rzp.io/i/abc"}`.
+  * `mock_session.call_tool("fetch_payment", ...)` returns `{"id": "pay_abc", "status": "failed", "error_code": "BAD_REQUEST_ERROR"}`.
+  * `mock_session.call_tool("create_registration_link", ...)` returns `{"id": "inv_mandate_123"}`.
+  * `mock_session.call_tool("revoke_token", ...)` returns `{"deleted": True}`.
+  * Error propagation test uses `side_effect = Exception("MCP Server Unavailable")` to verify errors bubble up correctly.
+  * Auth header test patches `backend.core.config.settings` with `RAZORPAY_KEY_ID="rzp_test_abc"` and `RAZORPAY_KEY_SECRET="secret_123"` to verify Base64 encoding produces `"rzp_test_abc:secret_123"`.
+* **Future Replacement:** In production, `RazorpayMCPClient` establishes a real SSE connection to Razorpay's MCP endpoint using `mcp.client.sse.sse_client`. The mock session is only needed for offline testing.
+
+## 12. MCP Server In-Memory Database Fixtures (Phase 7)
+**Location:** `tests/test_phase7_mcp_server.py`
+* **What it is:** A `sqlite:///:memory:` SQLAlchemy engine with `_get_dependencies` patched to return a `sessionmaker` bound to the in-memory database, completely bypassing PostgreSQL and the `.env`-driven `SessionLocal`.
+* **Current Mock Behavior:**
+  * `seed_invoice` fixture creates an invoice `inv_test_001` with `amount=₹1,00,000`, `state=new`, `customer_id=cust_abc`, and `due_date=today - 50 days`.
+  * `seed_invoice_with_audit` adds an audit log entry (`action="webhook_ingestion"`, `from_state=None`, `to_state="new"`).
+  * `inv_esc_001` is seeded at state `net_45_escalation` (60 days overdue) to test legal escalation transitions.
+  * `inv_recent_001` is seeded at only 5 days overdue to test the `list_overdue_invoices` filter exclusion.
+  * The `escalate_invoice` tests verify that the state machine **rejects** the `trigger_legal` transition from `new` state (returning `TRANSITION_BLOCKED`) — this is not a mock, but a real compliance enforcement test using the actual `transitions` library.
+* **Future Replacement:** In production, the MCP server tools read from the live PostgreSQL database via the real `SessionLocal`. The in-memory SQLite is only used for test isolation.

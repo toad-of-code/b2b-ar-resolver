@@ -9,6 +9,7 @@ class IntentType(str, Enum):
     PARTIAL_PAYMENT = "PARTIAL_PAYMENT"
     LEDGER_CONFLICT = "LEDGER_CONFLICT"
     PAYMENT_METHOD_CONSTRAINT = "PAYMENT_METHOD_CONSTRAINT"
+    PAYMENT_CONTACT_UPDATE = "PAYMENT_CONTACT_UPDATE"
     UNKNOWN = "UNKNOWN"
 
 class B2BUserIntent(BaseModel):
@@ -23,6 +24,10 @@ class B2BUserIntent(BaseModel):
     promise_date: Optional[str] = Field(
         None, 
         description="The date the user promises to pay (if applicable), formatted as a string."
+    )
+    contact_email: Optional[str] = Field(
+        None,
+        description="New contact email address extracted if intent is PAYMENT_CONTACT_UPDATE."
     )
     is_angry: bool = Field(
         False, 

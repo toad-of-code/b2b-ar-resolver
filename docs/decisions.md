@@ -153,3 +153,44 @@ This document tracks the rationale behind the architectural and implementation c
    * *The Choice:* The 24-hour Meta session window rule is strictly enforced *inside* our `WhatsAppService` using timestamp validation. If the agent attempts to send a free-form message (`send_dynamic_reply`) outside the 24-hour window, the adapter intercepts the request and automatically swaps the payload to a generic DLT template.
    * *Why:* Relying on Meta to reject out-of-window messages risks accumulating policy strikes against the WhatsApp Business Account, which can lead to permanent bans. Local enforcement guarantees 100% compliance with Meta's strict engagement rules.
 
+---
+
+## Phase 7: Core Business Logic & Specific Features
+
+### The Obvious Choices
+
+1. **Razorpay SDK for Virtual Accounts & Payment Links:** Using the official `razorpay` Python SDK (v2.0.1) to create Smart Collect Virtual Accounts and Partial Payment Links, ensuring compatibility with Razorpay's API versioning and authentication scheme.
+2. **Exponential Backoff on All SDK Calls:** Wrapping every Razorpay SDK call (`virtual_account.create`, `payment_link.create`) in a `max_retries=3` loop with doubling `time.sleep(backoff)` to gracefully handle transient HTTP 429 rate limits without crashing background jobs.
+3. **Paise Conversion at the Service Boundary:** Converting INR amounts to paise (`int(amount * 100)`) at the earliest possible point inside `SmartCollectService` and `InvoiceSplitterService`, before constructing the SDK payload. This prevents floating-point drift from propagating into Razorpay's API.
+4. **Simple Interest for Daily Granularity in `BillingEngineService`:** Using the formula `P × R × T / (365 × 100)` for penal charge calculation. While the MSMED Act references monthly compounding, simple interest at daily granularity provides a conservative, auditable baseline that is transparent in the KFS disclosure.
+5. **Lazy Imports in MCP Server (`_get_dependencies()`):** Deferring all database and state machine imports into a factory function to prevent `settings` validation from triggering at module import time, which would break test collection when `DATABASE_URL` is not set.
+
+### The Non-Obvious Choices
+
+1. **`reconcile_offline_payment()` with Pessimistic Locking Over Event-Sourced Ledger**
+   * *The Choice:* Instead of building an event-sourced ledger that replays NEFT credit events to derive invoice state, `SmartCollectService.reconcile_offline_payment()` directly acquires a pessimistic row lock (`get_invoice_with_lock`) and performs a single-shot state mutation (`current_state = "paid"`).
+   * *Why:* Event-sourced architectures introduce significant complexity (snapshot management, projection rebuilding) that is not justified for a hackathon scope. The pessimistic lock guarantees linearizability — if two `virtual_account.credited` webhooks arrive simultaneously, the second thread blocks at the database level until the first commits, then sees `current_state == "paid"` and records a `duplicate_offline_payment_prevented` audit entry instead of double-crediting (verified in Scenario 7.1).
+
+2. **Dual Audit Entries for Duplicate Payment Prevention**
+   * *The Choice:* When `reconcile_offline_payment()` detects an already-paid invoice, it doesn't silently return. It writes a separate `duplicate_offline_payment_prevented` audit entry with the full virtual account ID, amount, and reason metadata before returning a `rejected_already_paid` status.
+   * *Why:* In B2B finance, "silent drops" are unacceptable. The CFO needs a paper trail proving why a second NEFT transfer was not credited. The dual-audit approach (one `smart_collect_settled`, one `duplicate_offline_payment_prevented`) provides complete forensic visibility for reconciliation disputes.
+
+3. **Strict Domain Validation Before SDK Call in `InvoiceSplitterService`**
+   * *The Choice:* `create_partial_payment_link()` raises a `ValueError` for `amount <= 0` or `amount > remaining_balance` *before* constructing the Razorpay payload, rather than relying on the Razorpay API to reject invalid amounts.
+   * *Why:* Razorpay's API would accept a payment link for an amount exceeding the invoice balance — it has no concept of our internal ledger. If we delegated this validation to the SDK, a malicious or buggy LLM-extracted amount could generate a legitimate payment link for ₹10L on a ₹50K invoice, creating a fraudulent over-collection vector. Local validation eliminates this entirely (verified in Scenario 7.2).
+
+4. **Adding `PAYMENT_CONTACT_UPDATE` as a First-Class Intent**
+   * *The Choice:* Instead of treating "Please forward this to accounts@acme.com" as an `UNKNOWN` intent (which triggers the Zero Trust Hard Lock), a dedicated `PAYMENT_CONTACT_UPDATE` variant was added to the `IntentType` enum with an explicit handler in `process_whatsapp_message`.
+   * *Why:* The Hard Lock is designed for genuinely unclassifiable intents where the safe action is to freeze and escalate. Contact-update requests are a common, well-defined B2B workflow (Feature 10: Multi-Stakeholder Routing). Treating them as `UNKNOWN` would freeze legitimate invoices and generate false-positive escalations to Account Managers, degrading trust in the system's autonomy.
+
+5. **`contact_email` on `B2BUserIntent` Over Separate DB Column**
+   * *The Choice:* The new stakeholder email extracted from a `PAYMENT_CONTACT_UPDATE` intent is stored as an optional `contact_email` field on the transient `B2BUserIntent` Pydantic model and persisted only in the `AuditLogDB.metadata_payload` JSON, rather than adding a new column to `InvoiceDB`.
+   * *Why:* Adding a `forwarded_to_email` column to the invoice table would require an Alembic migration and would conflate the invoice's payment state with its routing metadata. The audit log is the correct home for this data — it preserves the full history of *who* the invoice was forwarded to and *when*, without polluting the core invoice schema.
+
+6. **MCP Server Tool Functions as Stateless Database Accessors**
+   * *The Choice:* Each MCP tool (`fetch_invoice_status`, `escalate_invoice`, `calculate_penal_interest`, `list_overdue_invoices`) opens its own `SessionLocal()`, performs its operation, and closes the session in a `finally` block. No session state is shared between tool calls.
+   * *Why:* MCP tool invocations from Claude/Cursor are inherently stateless RPC calls. Sharing a session across tool calls would create transaction isolation violations (one tool reading uncommitted writes from another) and connection leaks if the AI workspace disconnects mid-conversation. The per-call session pattern mirrors the FastAPI dependency injection model and ensures each tool call is an atomic, isolated database transaction.
+
+7. **Regex Email Extraction in DEMO_MODE Intent Parser**
+   * *The Choice:* When `DEMO_MODE=True`, the `PAYMENT_CONTACT_UPDATE` branch uses `re.search(r'[\w\.-]+@[\w\.-]+', raw_text)` to extract the email address from the raw text, falling back to `accounts@acmecorp.com` if no match is found.
+   * *Why:* In DEMO_MODE, the LLM is bypassed entirely. Without regex extraction, the demo would always route to a hardcoded email, making the Scenario 7.4 test meaningless. The regex provides a lightweight, deterministic extraction path that mirrors what the LLM would do in production (populating `contact_email` on the Pydantic model) without requiring API calls.
