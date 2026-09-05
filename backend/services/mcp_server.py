@@ -16,7 +16,7 @@ Architecture Reference: architecture.md Section 2.7
    we wrap our Agent's capabilities as an MCP Server."
 """
 import logging
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Optional
 
 from mcp.server.mcpserver import MCPServer
@@ -135,7 +135,8 @@ def escalate_invoice(invoice_id: str, trigger: str) -> dict:
 
     session = SessionLocal()
     try:
-        invoice_db = session.query(InvoiceDB).filter(InvoiceDB.id == invoice_id).first()
+        # OPT-007: Use with_for_update() to acquire row lock and prevent lost updates
+        invoice_db = session.query(InvoiceDB).filter(InvoiceDB.id == invoice_id).with_for_update().first()
         if not invoice_db:
             return {"error": f"Invoice {invoice_id} not found."}
 
@@ -227,40 +228,50 @@ def calculate_penal_interest(invoice_id: str) -> dict:
 
 
 @mcp_server.tool()
-def list_overdue_invoices(min_days_overdue: int = 1) -> dict:
+def list_overdue_invoices(min_days_overdue: int = 1, limit: int = 100, offset: int = 0) -> dict:
     """
-    Lists all invoices that are currently overdue by at least min_days_overdue days.
+    Lists invoices that are currently overdue by at least min_days_overdue days.
     Useful for Account Managers to get a quick overview of the AR aging bucket.
+    Supports pagination via limit (default 100) and offset (default 0).
     """
     SessionLocal, InvoiceDB, _, _, _, _ = _get_dependencies()
     session = SessionLocal()
     try:
-        invoices = session.query(InvoiceDB).filter(
-            InvoiceDB.due_date.isnot(None)
-        ).all()
+        today = date.today()
+        cutoff_date = today - timedelta(days=min_days_overdue)
+
+        # OPT-009: Paginated query to bound memory usage per MCP tool call.
+        query = session.query(InvoiceDB).filter(
+            InvoiceDB.due_date.isnot(None),
+            InvoiceDB.due_date <= cutoff_date
+        ).order_by(InvoiceDB.due_date.asc())
+
+        total_count = query.count()
+        invoices = query.limit(limit).offset(offset).all()
 
         overdue = []
         for inv in invoices:
             due = inv.due_date.date() if isinstance(inv.due_date, datetime) else inv.due_date
-            days = (date.today() - due).days
-            if days >= min_days_overdue:
-                overdue.append({
-                    "invoice_id": inv.id,
-                    "amount": float(inv.amount),
-                    "current_state": inv.current_state,
-                    "customer_id": inv.customer_id,
-                    "days_overdue": days,
-                })
-
-        overdue.sort(key=lambda x: x["days_overdue"], reverse=True)
+            days = (today - due).days
+            overdue.append({
+                "invoice_id": inv.id,
+                "amount": float(inv.amount),
+                "current_state": inv.current_state,
+                "customer_id": inv.customer_id,
+                "days_overdue": days,
+            })
 
         return {
-            "total_overdue": len(overdue),
+            "total_overdue": total_count,
+            "returned": len(overdue),
+            "limit": limit,
+            "offset": offset,
             "min_days_filter": min_days_overdue,
             "invoices": overdue,
         }
     finally:
         session.close()
+
 
 
 # Entry point for running the MCP server standalone

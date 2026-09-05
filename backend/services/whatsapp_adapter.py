@@ -24,7 +24,7 @@ class WhatsAppService:
     # Override via META_TEMPLATE_CONFIG environment variable (JSON string).
     DEFAULT_TEMPLATE_PARAMS = {
         "payment_reminder_v1": 1,
-        "escalation_msmed_v1": 0,
+        "escalation_msmed_v1": 3,
         "session_timeout_reengagement": 0,
         "strict_template_2_vars": 2
     }
@@ -78,6 +78,14 @@ class WhatsAppService:
             subject=f"Urgent: Payment Action Required for Invoice {invoice_id}",
             body="We attempted to reach you via WhatsApp but it failed. Please review your invoice."
         )
+        
+        # F-004: Omnichannel Voice Recovery — if phone is available, also attempt
+        # an AI-synthesized Hinglish voice call (TRAI 9 AM - 6 PM IST enforced).
+        if recipient_phone:
+            self.fallback.send_voice_call(
+                invoice_id=invoice_id,
+                phone_number=recipient_phone
+            )
 
     def _check_24h_window(self, last_reply_timestamp: datetime) -> bool:
         """Mock validation for 24-hour session window."""

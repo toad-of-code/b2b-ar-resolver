@@ -12,8 +12,8 @@ whatsapp_service = WhatsAppService()
 
 def _send_slack_alert(message: str):
     """
-    Sends an alert to the configured Slack webhook.
-    Gracefully degrades to logging if SLACK_WEBHOOK_URL is not configured.
+    OPT-003: Enqueues Slack alert as a non-blocking background job instead of
+    making a synchronous HTTP call that blocks the worker thread for up to 10s.
     """
     try:
         from backend.core.config import settings
@@ -21,6 +21,22 @@ def _send_slack_alert(message: str):
             logger.warning(f"Slack not configured. Alert logged only: {message}")
             return
         
+        from backend.core.queue import task_queue
+        task_queue.enqueue(
+            'backend.state_machine.callbacks._send_slack_alert_sync',
+            message,
+            job_timeout=30
+        )
+    except Exception as e:
+        logger.error(f"Failed to enqueue Slack alert: {e}")
+
+
+def _send_slack_alert_sync(message: str):
+    """
+    Synchronous Slack alert sender — called by RQ worker, not inline.
+    """
+    try:
+        from backend.core.config import settings
         response = requests.post(
             settings.SLACK_WEBHOOK_URL,
             json={"text": message},
@@ -83,7 +99,16 @@ def on_enter_net_45_escalation(event: EventData):
         invoice_id=invoice.invoice_id,
         recipient_id=phone,
         template_name="escalation_msmed_v1",
-        components=[]
+        components=[
+            {
+                "type": "body",
+                "parameters": [
+                    {"type": "text", "text": f"{kfs['principal_outstanding']:,.2f}"},
+                    {"type": "text", "text": f"{kfs['accrued_penal_charges']:,.2f}"},
+                    {"type": "text", "text": f"{kfs['total_due_now']:,.2f}"}
+                ]
+            }
+        ]
     )
 
 def on_enter_promise_to_pay_hold(event: EventData):

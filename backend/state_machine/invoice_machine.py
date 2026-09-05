@@ -35,7 +35,8 @@ def create_invoice_machine(invoice: B2BInvoice) -> Machine:
         'net_30_warning',
         'net_45_escalation',
         'promise_to_pay_hold',
-        'legal_dispute'
+        'legal_dispute',
+        'paid'
     ]
 
     machine = Machine(
@@ -84,6 +85,12 @@ def create_invoice_machine(invoice: B2BInvoice) -> Machine:
         dest='legal_dispute'
     )
 
+    machine.add_transition(
+        trigger='payment_received',
+        source='*',
+        dest='paid'
+    )
+
     return machine
 
 from backend.core.config import settings
@@ -101,11 +108,12 @@ def calculate_msmed_interest(principal_amount: float, due_date: date, current_da
     if days_overdue <= 45:
         return 0.0
     
-    # Interest accrues only for the period after the 45-day grace period (from day 46 onward)
+    # MSMED Act Section 16: Once the 45-day grace period is breached,
+    # compound interest accrues for the full overdue period.
     annual_rate = 3 * (rbi_repo_rate / 100.0)
     monthly_rate = annual_rate / 12.0
     
-    months_overdue = (days_overdue - 45) / 30.0
+    months_overdue = days_overdue / 30.0
     
     # Compound interest formula: A = P(1 + r)^n
     amount_with_interest = principal_amount * ((1 + monthly_rate) ** months_overdue)

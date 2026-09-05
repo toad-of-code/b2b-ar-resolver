@@ -5,6 +5,15 @@ from backend.core.config import settings
 
 logger = logging.getLogger(__name__)
 
+# OPT-006: Module-level Razorpay client singleton for HTTP connection reuse.
+_razorpay_client = None
+
+def _get_razorpay_client():
+    global _razorpay_client
+    if _razorpay_client is None:
+        _razorpay_client = razorpay.Client(auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET))
+    return _razorpay_client
+
 class InvoiceSplitterService:
     def __init__(self, razorpay_client=None):
         if razorpay_client:
@@ -43,16 +52,14 @@ class InvoiceSplitterService:
         }
 
         max_retries = 3
-        backoff = 1
-
-        for attempt in range(max_retries):
+        for attempt in range(1, max_retries + 1):
             try:
                 payment_link = self.client.payment_link.create(payload)
                 logger.info(f"Generated Partial Payment Link for invoice {original_invoice_id}: {payment_link['id']}")
                 return payment_link
             except Exception as e:
-                logger.warning(f"Razorpay API rate limit or error on attempt {attempt+1}: {e}")
-                time.sleep(backoff)
-                backoff *= 2
-                
-        raise RuntimeError(f"Failed to generate partial payment link after {max_retries} attempts.")
+                if attempt == max_retries:
+                    raise RuntimeError(f"Failed to generate partial payment link after {max_retries} attempts: {e}") from e
+                wait = 0.5 * (2 ** (attempt - 1))
+                logger.warning(f"Payment link creation attempt {attempt} failed: {e}. Retrying in {wait}s...")
+                time.sleep(wait)

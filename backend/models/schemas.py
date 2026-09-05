@@ -23,7 +23,7 @@ class B2BUserIntent(BaseModel):
     )
     promise_date: Optional[str] = Field(
         None, 
-        description="The date the user promises to pay (if applicable), formatted as a string."
+        description="The date the user promises to pay (if applicable), strictly formatted as YYYY-MM-DD."
     )
     contact_email: Optional[str] = Field(
         None,

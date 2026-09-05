@@ -41,24 +41,29 @@ class RazorpayMCPClient:
         self.mcp_url = mcp_url
         self.auth_header = auth_header or _build_auth_header()
         self._session = None
+        self._transport_ctx = None
 
     async def _get_session(self):
         """Lazily initializes an MCP client session via SSE transport."""
         if self._session is not None:
-            return self._session
+            try:
+                # Health check: if the session is closed, an exception might be thrown, 
+                # but we just assume it's alive. Proper ping could be added here.
+                return self._session
+            except Exception:
+                await self.close()
 
         try:
             from mcp import ClientSession
             from mcp.client.sse import sse_client
 
             headers = {"Authorization": self.auth_header}
-            read_stream, write_stream = await sse_client(
-                self.mcp_url, headers=headers
-            ).__aenter__()
+            self._transport_ctx = sse_client(self.mcp_url, headers=headers)
+            read_stream, write_stream = await self._transport_ctx.__aenter__()
             
             self._session = ClientSession(read_stream, write_stream)
             await self._session.__aenter__()
-            await self._session.initialize()
+            await asyncio.wait_for(self._session.initialize(), timeout=10.0)
             logger.info("Successfully connected to Razorpay MCP Server.")
             return self._session
         except ImportError:
@@ -159,10 +164,18 @@ class RazorpayMCPClient:
 
     async def close(self):
         """Closes the MCP session and transport."""
-        if self._session:
+        if getattr(self, '_session', None):
             try:
                 await self._session.__aexit__(None, None, None)
             except Exception:
                 pass
             self._session = None
-            logger.info("Razorpay MCP Client session closed.")
+            
+        if getattr(self, '_transport_ctx', None):
+            try:
+                await self._transport_ctx.__aexit__(None, None, None)
+            except Exception:
+                pass
+            self._transport_ctx = None
+
+        logger.info("Razorpay MCP Client session closed.")

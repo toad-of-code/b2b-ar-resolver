@@ -15,6 +15,11 @@ async def verify_razorpay_signature(request: Request, x_razorpay_signature: str 
         raise HTTPException(status_code=401, detail="Missing signature")
     
     payload = await request.body()
+
+    # OPT-005: Compute body hash once and store in request.state for reuse
+    # by the webhook handler as the idempotency key.
+    request.state.body_hash = hashlib.sha256(payload).hexdigest()
+
     expected_signature = hmac.new(
         key=secret.encode(),
         msg=payload,

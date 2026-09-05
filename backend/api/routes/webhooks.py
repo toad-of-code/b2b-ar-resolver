@@ -10,19 +10,48 @@ router = APIRouter()
 
 @router.post("/razorpay", dependencies=[Depends(verify_razorpay_signature)])
 async def razorpay_webhook(payload: RazorpayWebhookPayload, request: Request):
-    raw_body = await request.body()
-    webhook_id = hashlib.sha256(raw_body).hexdigest()
+    # OPT-005: Reuse body hash from signature verification instead of re-reading + re-hashing.
+    webhook_id = request.state.body_hash
     
+    event_type = payload.event
     # Push to background worker with unique=True to enforce idempotency
     try:
-        task_queue.enqueue(
-            'backend.workers.tasks.process_razorpay_event', 
-            payload.model_dump(), 
-            job_id=webhook_id,
-            unique=True,
-            job_timeout=600,
-            retry=retry_policy
-        )
+        if event_type == "payment.failed":
+            task_queue.enqueue(
+                'backend.workers.tasks.process_razorpay_event', 
+                payload.model_dump(), 
+                job_id=webhook_id,
+                unique=True,
+                job_timeout=600,
+                retry=retry_policy
+            )
+        elif event_type == "payment.captured":
+            task_queue.enqueue(
+                'backend.workers.tasks.process_payment_captured', 
+                payload.model_dump(), 
+                job_id=webhook_id,
+                unique=True,
+                job_timeout=600,
+                retry=retry_policy
+            )
+        elif event_type == "virtual_account.credited":
+            task_queue.enqueue(
+                'backend.workers.tasks.process_smart_collect_event', 
+                payload.model_dump(), 
+                job_id=webhook_id,
+                unique=True,
+                job_timeout=600,
+                retry=retry_policy
+            )
+        elif event_type == "subscription.halted":
+            task_queue.enqueue(
+                'backend.workers.tasks.process_mandate_failure', 
+                payload.model_dump(), 
+                job_id=webhook_id,
+                unique=True,
+                job_timeout=600,
+                retry=retry_policy
+            )
     except DuplicateJobError:
         pass # Duplicate webhook detected, ignore idempotently
     

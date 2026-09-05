@@ -6,6 +6,7 @@ from backend.workers.tasks import (
     _log_audit,
     process_razorpay_event,
     process_whatsapp_message,
+    process_payment_captured,
 )
 from backend.models.audit import AuditLogDB
 from backend.models.schemas import IntentType
@@ -208,4 +209,79 @@ def test_process_whatsapp_unknown_intent_hard_lock(mock_parse, mock_repo_cls):
         assert args[5]["reason"] == "zero_trust_failsafe"
         # Verify DB commit was called
         mock_repo.commit.assert_called_once()
+
+
+@patch('backend.workers.tasks.InvoiceRepository')
+def test_process_payment_captured_success(mock_repo_cls):
+    """Whitebox: Test process_payment_captured transitions invoice to paid and logs audit."""
+    mock_repo = MagicMock()
+    mock_repo_cls.return_value.__enter__.return_value = mock_repo
+    
+    mock_invoice = MagicMock()
+    mock_invoice.id = "inv_capture_1"
+    mock_invoice.amount = 75000.0
+    mock_invoice.current_state = "net_30_warning"
+    mock_invoice.due_date = datetime.now(timezone.utc)
+    mock_repo.get_invoice_with_lock.return_value = mock_invoice
+    
+    webhook_payload = {
+        "event": "payment.captured",
+        "payload": {
+            "payment": {
+                "entity": {
+                    "id": "pay_xyz_999",
+                    "invoice_id": "inv_capture_1",
+                    "amount": 7500000,
+                    "method": "upi",
+                    "status": "captured"
+                }
+            }
+        }
+    }
+    
+    with patch('backend.workers.tasks._log_audit') as mock_log_audit:
+        process_payment_captured(webhook_payload)
+        
+        assert mock_invoice.current_state == "paid"
+        mock_log_audit.assert_called_once()
+        args = mock_log_audit.call_args[0]
+        assert args[1] == "inv_capture_1"
+        assert args[2] == "payment_captured"
+        assert args[3] == "net_30_warning"
+        assert args[4] == "paid"
+        assert args[5]["payment_id"] == "pay_xyz_999"
+        mock_repo.commit.assert_called_once()
+
+
+@patch('backend.workers.tasks.InvoiceRepository')
+def test_process_payment_captured_already_paid(mock_repo_cls):
+    """Whitebox: Test process_payment_captured is idempotent if invoice is already paid."""
+    mock_repo = MagicMock()
+    mock_repo_cls.return_value.__enter__.return_value = mock_repo
+    
+    mock_invoice = MagicMock()
+    mock_invoice.id = "inv_already_paid"
+    mock_invoice.current_state = "paid"
+    mock_repo.get_invoice_with_lock.return_value = mock_invoice
+    
+    webhook_payload = {
+        "event": "payment.captured",
+        "payload": {
+            "payment": {
+                "entity": {
+                    "id": "pay_dup_123",
+                    "invoice_id": "inv_already_paid",
+                    "amount": 10000,
+                    "method": "card"
+                }
+            }
+        }
+    }
+    
+    with patch('backend.workers.tasks._log_audit') as mock_log_audit:
+        process_payment_captured(webhook_payload)
+        
+        mock_log_audit.assert_not_called()
+        mock_repo.commit.assert_not_called()
+
 

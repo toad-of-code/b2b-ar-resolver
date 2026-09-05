@@ -233,3 +233,25 @@ This document strictly tracks the technical edge cases, potential failure points
 4. **`razorpay` Module Not Installed — Silent Collection Errors**
    * *The Edge Case:* The `razorpay` pip package was listed in `requirements.txt` but was not installed in the local environment. When pytest attempted to collect `test_phase7_smart_collect.py` and `test_phase7_invoice_splitter.py`, both files failed at import time with `ModuleNotFoundError: No module named 'razorpay'`, silently skipping all 6 tests while the rest of the suite passed, giving a false sense of full coverage.
    * *Resolution:* Ran `pip install razorpay` to resolve the missing dependency. This highlights the importance of running `pip install -r requirements.txt` after cloning the project, and confirms that the Razorpay SDK v2.0.1 is required for both the Smart Collect and Invoice Splitter service modules.
+
+---
+
+## Phase 8: Enterprise Dashboard (The Audit Trail)
+
+### Anticipated
+
+1. **Hydration Errors (React Server Components vs. Client Components)**
+   * *The Edge Case:* Improperly mixing client-side components (`"use client"`) with server-side React fetching logic causes the server-rendered HTML to mismatch the client-rendered DOM, leading to UI flashing or Next.js crashes on load.
+   * *Mitigation:* Forcing `"use client"` strictly at the leaf component level (e.g., `invoice_table.tsx`) while keeping data fetching cleanly isolated in the Server Component (`page.tsx`).
+
+2. **RBAC Vulnerability (Unauthorized State Overwrites)**
+   * *The Edge Case:* The dashboard is meant to be a read-only audit trail, but a developer inadvertently exposes a POST/PUT endpoint that allows a frontend button to arbitrarily change an invoice to `paid` or `hard_lock` without a Razorpay webhook hash.
+   * *Mitigation:* Enforcing that the FastAPI dashboard routes (`/api/v1/invoices`) are strictly `GET` only. Any manual interventions must be routed through the secure State Machine triggers, not raw DB overwrites.
+
+3. **TailwindCSS Global Conflicts**
+   * *The Edge Case:* Installing `shadcn/ui` injects Tailwind utility classes that conflict with existing global CSS rules or an incorrectly configured `tailwind.config.js`, completely breaking the enterprise dashboard's styling and layout.
+   * *Mitigation:* Using `npx shadcn-ui@latest init` to automatically configure the CSS variables and `tailwind.config.js` properly, strictly adhering to the generated design system rather than writing raw, conflicting CSS.
+
+4. **Accessibility Regressions**
+   * *The Edge Case:* Removing required `aria-labels` or interactive roles from pre-built `shadcn/ui` components (like the Data Table or Badges) causes automated compliance and testing frameworks to fail.
+   * *Mitigation:* Preserving the default accessibility primitives provided by Radix UI (underlying shadcn) and ensuring any custom components added adhere to WCAG standards.

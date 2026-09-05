@@ -1,4 +1,5 @@
 import os
+import time
 import logging
 import instructor
 from openai import OpenAI
@@ -12,11 +13,19 @@ logger = logging.getLogger(__name__)
 HF_TOKEN = os.getenv("HUGGINGFACE_API_KEY")
 DEMO_MODE = os.getenv("DEMO_MODE", "False").lower() in ("true", "1", "yes")
 
-def get_hf_client(model_name: str) -> OpenAI:
-    """
-    Returns an instance of OpenAI client configured for Hugging Face Inference API with a strict timeout.
-    Dynamically finds a live provider (e.g. featherless-ai, together) to avoid 'model_not_supported' errors.
-    """
+# OPT-004: Cache resolved provider and reuse OpenAI client to avoid
+# an HTTP round-trip to HuggingFace on every intent parse call.
+_cached_provider = None
+_cached_provider_time = 0
+_cached_hf_client = None
+_PROVIDER_TTL = 300  # 5 minutes
+
+def _resolve_provider(model_name: str) -> str:
+    """Resolves a live HuggingFace inference provider, caching the result for _PROVIDER_TTL seconds."""
+    global _cached_provider, _cached_provider_time
+    if _cached_provider and (time.time() - _cached_provider_time) < _PROVIDER_TTL:
+        return _cached_provider
+
     import requests
     provider = "hf-inference"
     try:
@@ -30,11 +39,31 @@ def get_hf_client(model_name: str) -> OpenAI:
     except Exception:
         pass
 
-    return OpenAI(
-        base_url=f"https://router.huggingface.co/{provider}/v1",
-        api_key=HF_TOKEN,
-        timeout=15
-    )
+    _cached_provider = provider
+    _cached_provider_time = time.time()
+    logger.info(f"Resolved HuggingFace provider: {provider} (cached for {_PROVIDER_TTL}s)")
+    return provider
+
+def get_hf_client(model_name: str) -> OpenAI:
+    """
+    Returns a cached OpenAI client configured for Hugging Face Inference API with a strict timeout.
+    Reuses the client instance and caches the provider resolution to avoid redundant HTTP calls.
+    """
+    global _cached_hf_client, _cached_provider, _cached_provider_time
+
+    provider = _resolve_provider(model_name)
+
+    # Rebuild client only if provider changed or client doesn't exist yet
+    if _cached_hf_client is None or not hasattr(_cached_hf_client, '_cached_for_provider') or _cached_hf_client._cached_for_provider != provider:
+        _cached_hf_client = OpenAI(
+            base_url=f"https://router.huggingface.co/{provider}/v1",
+            api_key=HF_TOKEN,
+            timeout=15
+        )
+        _cached_hf_client._cached_for_provider = provider
+        logger.info(f"Created new HuggingFace OpenAI client for provider: {provider}")
+
+    return _cached_hf_client
 
 def truncate_text(text: str, max_words: int = 1000) -> str:
     """
@@ -98,17 +127,17 @@ def parse_client_intent(raw_text: str, invoice_context: str = "") -> B2BUserInte
         # Ensure we return a safe default to trigger the Zero Trust Hard Lock logic.
         logger.error(f"Error parsing intent via LLM: {e}")
         
-        # Alert DevOps team that the primary NLP engine is degrading
+        # OPT-003: Alert DevOps via non-blocking background job
         try:
             from backend.core.config import settings
             if settings.SLACK_WEBHOOK_URL:
-                import requests as _req
-                _req.post(
-                    settings.SLACK_WEBHOOK_URL,
-                    json={"text": f"⚠️ *LLM DEGRADATION ALERT* ⚠️\n"
-                                  f"Intent parsing failed: `{e}`\n"
-                                  f"Defaulting to UNKNOWN (Zero Trust Hard Lock)."},
-                    timeout=10
+                from backend.core.queue import task_queue
+                task_queue.enqueue(
+                    'backend.state_machine.callbacks._send_slack_alert_sync',
+                    f"⚠️ *LLM DEGRADATION ALERT* ⚠️\n"
+                    f"Intent parsing failed: `{e}`\n"
+                    f"Defaulting to UNKNOWN (Zero Trust Hard Lock).",
+                    job_timeout=30
                 )
         except Exception:
             pass  # Alerting failure should never block the fallback

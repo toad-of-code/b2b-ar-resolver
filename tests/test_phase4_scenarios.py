@@ -108,6 +108,52 @@ def test_razorpay_webhook_endpoint(mock_task_queue):
     )
 
 
+@patch("backend.api.routes.webhooks.task_queue")
+def test_razorpay_webhook_payment_captured(mock_task_queue):
+    mock_task_queue.fetch_job.return_value = None
+    
+    payload_dict = {
+        "event": "payment.captured",
+        "payload": {
+            "payment": {
+                "entity": {
+                    "id": "pay_captured_123",
+                    "invoice_id": "inv_captured_456",
+                    "amount": 500000,
+                    "method": "card",
+                    "status": "captured"
+                }
+            }
+        }
+    }
+    raw_body = json.dumps(payload_dict)
+    secret = os.getenv("RAZORPAY_WEBHOOK_SECRET", "dummy_webhook_secret")
+    signature = hmac.new(key=secret.encode(), msg=raw_body.encode(), digestmod=hashlib.sha256).hexdigest()
+    
+    response = client.post(
+        "/webhook/razorpay",
+        content=raw_body,
+        headers={
+            "Content-Type": "application/json",
+            "X-Razorpay-Signature": signature
+        }
+    )
+    
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+    
+    expected_hash = hashlib.sha256(raw_body.encode()).hexdigest()
+    mock_task_queue.enqueue.assert_called_once_with(
+        'backend.workers.tasks.process_payment_captured',
+        payload_dict,
+        job_id=expected_hash,
+        unique=True,
+        job_timeout=600,
+        retry=retry_policy
+    )
+
+
+
 # --- Test 3: Pydantic Model Instantiation (Evolution Tolerance) ---
 
 def test_pydantic_schema_evolution_tolerance():

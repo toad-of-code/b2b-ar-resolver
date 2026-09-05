@@ -5,6 +5,15 @@ from backend.core.config import settings
 
 logger = logging.getLogger(__name__)
 
+# OPT-006: Module-level Razorpay client singleton for HTTP connection reuse.
+_razorpay_client = None
+
+def _get_razorpay_client():
+    global _razorpay_client
+    if _razorpay_client is None:
+        _razorpay_client = razorpay.Client(auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET))
+    return _razorpay_client
+
 class SmartCollectService:
     def __init__(self, razorpay_client=None):
         if razorpay_client:
@@ -31,19 +40,17 @@ class SmartCollectService:
             payload["amount_expected"] = int(amount_expected * 100) # Paise
 
         max_retries = 3
-        backoff = 1
-
-        for attempt in range(max_retries):
+        for attempt in range(1, max_retries + 1):
             try:
                 virtual_account = self.client.virtual_account.create(payload)
                 logger.info(f"Generated Virtual Account for customer {customer_id}: {virtual_account['id']}")
                 return virtual_account
             except Exception as e:
-                logger.warning(f"Razorpay API rate limit or error on attempt {attempt+1}: {e}")
-                time.sleep(backoff)
-                backoff *= 2
-                
-        raise RuntimeError(f"Failed to generate virtual account after {max_retries} attempts.")
+                if attempt == max_retries:
+                    raise RuntimeError(f"Failed to generate virtual account after {max_retries} attempts: {e}") from e
+                wait = 0.5 * (2 ** (attempt - 1))
+                logger.warning(f"Virtual account creation attempt {attempt} failed: {e}. Retrying in {wait}s...")
+                time.sleep(wait)
 
     def reconcile_offline_payment(self, invoice_id: str, amount_paid: float, virtual_account_id: str, repo=None) -> dict:
         """

@@ -1,7 +1,36 @@
 import logging
 import os
+from datetime import datetime, timezone, timedelta
 
 logger = logging.getLogger(__name__)
+
+# TRAI Compliance: Indian Standard Time offset (UTC+5:30)
+IST = timezone(timedelta(hours=5, minutes=30))
+TRAI_CONTACT_START_HOUR = 9   # 9 AM IST
+TRAI_CONTACT_END_HOUR = 18    # 6 PM IST
+
+
+def is_within_trai_contact_window() -> bool:
+    """
+    TRAI Compliance Check: Returns True if current IST time is within
+    the permitted 9 AM - 6 PM contact window for outbound calls/messages.
+    """
+    now_ist = datetime.now(IST)
+    return TRAI_CONTACT_START_HOUR <= now_ist.hour < TRAI_CONTACT_END_HOUR
+
+
+def next_trai_window_open() -> datetime:
+    """
+    Returns the next datetime (in UTC) when the TRAI contact window opens (9 AM IST).
+    """
+    now_ist = datetime.now(IST)
+    if now_ist.hour < TRAI_CONTACT_START_HOUR:
+        # Today at 9 AM IST
+        next_open = now_ist.replace(hour=TRAI_CONTACT_START_HOUR, minute=0, second=0, microsecond=0)
+    else:
+        # Tomorrow at 9 AM IST
+        next_open = (now_ist + timedelta(days=1)).replace(hour=TRAI_CONTACT_START_HOUR, minute=0, second=0, microsecond=0)
+    return next_open.astimezone(timezone.utc)
 
 
 class FallbackAdapter:
@@ -104,29 +133,130 @@ class FallbackAdapter:
             logger.error(f"FallbackAdapter (SES): Failed to send email for invoice {invoice_id} to {to_email}: {e}")
             return False
 
-    def send_voice_call(self, invoice_id: str, phone_number: str) -> bool:
+    def _generate_hinglish_script(self, invoice_id: str, amount: float = None) -> str:
         """
-        Initiates a voice call via Twilio. Gracefully falls back to logging if Twilio is not configured.
+        Uses the LLM to generate an AI-synthesized Hinglish voice script
+        for a payment reminder call. Falls back to a template if LLM fails.
         """
+        fallback_script = (
+            f"Namaste, yeh ek automated payment reminder hai invoice {invoice_id} ke liye. "
+            f"Aapka payment abhi tak pending hai. "
+            f"Kripya apni accounts payable team se baat karke payment process karein. "
+            f"Agar aapne already payment kar diya hai, toh please humein inform karein. Dhanyavaad."
+        )
+        
+        try:
+            from backend.services.intent_parser import get_hf_client
+            import instructor
+            from pydantic import BaseModel, Field
+            
+            class HinglishScript(BaseModel):
+                script: str = Field(
+                    ...,
+                    description="A polite Hinglish (mix of Hindi and English) voice script for a payment reminder call. Keep it under 60 words. Use simple, professional language."
+                )
+            
+            model_name = "meta-llama/Llama-3.2-3B-Instruct"
+            hf_client = get_hf_client(model_name)
+            client = instructor.from_openai(hf_client, mode=instructor.Mode.JSON)
+            
+            amount_str = f" of ₹{amount:,.2f}" if amount else ""
+            
+            result = client.chat.completions.create(
+                model=model_name,
+                response_model=HinglishScript,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are a professional B2B accounts receivable agent making a polite payment reminder call in India. "
+                            "Generate a short voice script in Hinglish (natural mix of Hindi and English commonly used in Indian business). "
+                            "Be polite, professional, and concise. The script will be read aloud by a Hindi text-to-speech engine."
+                        )
+                    },
+                    {
+                        "role": "user",
+                        "content": f"Generate a Hinglish payment reminder voice script for invoice {invoice_id}{amount_str}."
+                    }
+                ],
+                max_retries=1
+            )
+            logger.info(f"AI-generated Hinglish script for invoice {invoice_id}")
+            return result.script
+        except Exception as e:
+            logger.warning(f"LLM Hinglish generation failed for {invoice_id}: {e}. Using template.")
+            return fallback_script
+
+    def send_voice_call(self, invoice_id: str, phone_number: str, amount: float = None) -> bool:
+        """
+        F-004: Initiates an AI-synthesized Hinglish voice call via Twilio.
+        Uses LLM to generate the script and Twilio's Polly.Aditi (Hindi) for voice synthesis.
+        Enforces TRAI 9 AM - 6 PM IST contact window.
+        Gracefully falls back to logging if Twilio is not configured.
+        """
+        # TRAI Compliance: Block outbound calls outside 9 AM - 6 PM IST
+        if not is_within_trai_contact_window():
+            now_ist = datetime.now(IST)
+            next_open = next_trai_window_open()
+            logger.warning(
+                f"TRAI COMPLIANCE: Voice call for invoice {invoice_id} blocked — "
+                f"current IST time {now_ist.strftime('%H:%M')} is outside 9 AM - 6 PM window. "
+                f"Deferring to {next_open.astimezone(IST).strftime('%Y-%m-%d %H:%M IST')}."
+            )
+            # Schedule the call for the next permitted window via RQ
+            try:
+                from backend.core.queue import task_queue
+                task_queue.enqueue_at(
+                    next_open,
+                    'backend.services.fallback_adapter.deferred_voice_call',
+                    invoice_id, phone_number, amount
+                )
+                logger.info(f"Voice call for {invoice_id} deferred and scheduled for {next_open}.")
+            except Exception as e:
+                logger.error(f"Failed to schedule deferred voice call for {invoice_id}: {e}")
+            return False
+        
+        # TRAI Compliance: Warn if FROM number is not a 160-series number
+        from backend.core.config import settings
+        if settings.TWILIO_FROM_NUMBER and not settings.TWILIO_FROM_NUMBER.startswith('+91160'):
+            logger.warning(
+                f"TRAI COMPLIANCE WARNING: Outbound number {settings.TWILIO_FROM_NUMBER} is not a "
+                f"TRAI-registered 160-series number. In production, use a 160-series number "
+                f"from an Indian telecom aggregator (Exotel, Kaleyra, etc.)."
+            )
+        
+        # Generate the Hinglish script via LLM
+        hinglish_script = self._generate_hinglish_script(invoice_id, amount)
+        
         twilio_client = self._get_twilio_client()
         if twilio_client is None:
             logger.info(
-                f"FallbackAdapter (Voice - not configured): Would initiate call for invoice {invoice_id} "
-                f"to {phone_number}."
+                f"FallbackAdapter (Voice - not configured): Would initiate Hinglish AI voice call "
+                f"for invoice {invoice_id} to {phone_number}. Script: \"{hinglish_script}\""
             )
             return True
 
         try:
             from backend.core.config import settings
+            # Use Twilio's built-in Amazon Polly voice (Aditi = Hindi)
+            # This provides AI voice synthesis without needing a separate TTS service
+            twiml = (
+                f'<Response>'
+                f'<Say voice="Polly.Aditi" language="hi-IN">{hinglish_script}</Say>'
+                f'<Pause length="2"/>'
+                f'<Say voice="Polly.Aditi" language="hi-IN">'
+                f'Agar aapko koi sawal hai, toh kripya is number par call back karein. Dhanyavaad.'
+                f'</Say>'
+                f'</Response>'
+            )
             call = twilio_client.calls.create(
                 to=phone_number,
                 from_=settings.TWILIO_FROM_NUMBER,
-                twiml=f'<Response><Say>This is a payment reminder for invoice {invoice_id}. '
-                      f'Please contact your accounts payable team.</Say></Response>'
+                twiml=twiml
             )
             logger.info(
-                f"FallbackAdapter (Voice): Call initiated for invoice {invoice_id} to {phone_number}. "
-                f"Call SID: {call.sid}"
+                f"FallbackAdapter (Voice): Hinglish AI voice call initiated for invoice {invoice_id} "
+                f"to {phone_number}. Call SID: {call.sid}"
             )
             return True
         except Exception as e:
@@ -135,3 +265,12 @@ class FallbackAdapter:
                 f"to {phone_number}: {e}"
             )
             return False
+
+
+def deferred_voice_call(invoice_id: str, phone_number: str, amount: float = None):
+    """
+    Module-level function called by RQ scheduler when the TRAI contact window opens.
+    Re-invokes send_voice_call, which will now pass the time check.
+    """
+    adapter = FallbackAdapter()
+    adapter.send_voice_call(invoice_id, phone_number, amount)
