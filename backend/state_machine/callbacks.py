@@ -1,10 +1,38 @@
 import logging
+import requests
+from datetime import date
 from transitions import EventData
 from backend.services.whatsapp_adapter import WhatsAppService
+from backend.services.billing_engine import BillingEngineService
 
 logger = logging.getLogger(__name__)
 
 whatsapp_service = WhatsAppService()
+
+
+def _send_slack_alert(message: str):
+    """
+    Sends an alert to the configured Slack webhook.
+    Gracefully degrades to logging if SLACK_WEBHOOK_URL is not configured.
+    """
+    try:
+        from backend.core.config import settings
+        if not settings.SLACK_WEBHOOK_URL:
+            logger.warning(f"Slack not configured. Alert logged only: {message}")
+            return
+        
+        response = requests.post(
+            settings.SLACK_WEBHOOK_URL,
+            json={"text": message},
+            timeout=10
+        )
+        if response.status_code == 200:
+            logger.info("Slack alert sent successfully.")
+        else:
+            logger.error(f"Slack alert failed with status {response.status_code}: {response.text}")
+    except Exception as e:
+        logger.error(f"Failed to send Slack alert: {e}")
+
 
 def on_enter_net_30_warning(event: EventData):
     """
@@ -39,6 +67,17 @@ def on_enter_net_45_escalation(event: EventData):
     invoice = event.model
     logger.info(f"Invoice {invoice.invoice_id} entered net_45_escalation. MSMED rules apply.")
     
+    # Generate real KFS payload using BillingEngineService
+    days_overdue = (date.today() - invoice.due_date).days
+    billing_engine = BillingEngineService()
+    kfs = billing_engine.generate_kfs_payload(
+        invoice_id=invoice.invoice_id,
+        principal=float(invoice.amount),
+        days_overdue=days_overdue
+    )
+    logger.info(f"KFS generated for invoice {invoice.invoice_id}: Total Due ₹{kfs['total_due_now']}, "
+                f"Penal Charges ₹{kfs['accrued_penal_charges']}")
+    
     phone = getattr(invoice, 'customer_phone', '919876543210')
     whatsapp_service.send_template(
         invoice_id=invoice.invoice_id,
@@ -61,3 +100,11 @@ def on_enter_legal_dispute(event: EventData):
     """
     invoice = event.model
     logger.error(f"Invoice {invoice.invoice_id} escalated to legal_dispute! Alerting Account Manager.")
+    
+    # Send real Slack alert to Account Manager
+    _send_slack_alert(
+        f"🚨 *LEGAL DISPUTE ALERT* 🚨\n"
+        f"Invoice `{invoice.invoice_id}` has been escalated to legal dispute.\n"
+        f"Amount: ₹{invoice.amount}\n"
+        f"Action required: Assign an Account Manager immediately."
+    )

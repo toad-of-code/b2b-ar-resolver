@@ -19,19 +19,62 @@ from backend.services.fallback_adapter import FallbackAdapter
 logger = logging.getLogger(__name__)
 
 class WhatsAppService:
+    # Default template parameter expectations.
+    # In production, this should be synced from Meta Business Manager API.
+    # Override via META_TEMPLATE_CONFIG environment variable (JSON string).
+    DEFAULT_TEMPLATE_PARAMS = {
+        "payment_reminder_v1": 1,
+        "escalation_msmed_v1": 0,
+        "session_timeout_reengagement": 0,
+        "strict_template_2_vars": 2
+    }
+
     def __init__(self, fallback_adapter: FallbackAdapter = None):
         self.token = os.getenv("META_ACCESS_TOKEN", "mock_token")
         self.phone_number_id = os.getenv("META_PHONE_NUMBER_ID", "mock_id")
         self.messenger = WhatsApp(self.token, self.phone_number_id)
         self.fallback = fallback_adapter or FallbackAdapter()
+        self.template_expected_params = self._load_template_config()
+
+    @classmethod
+    def _load_template_config(cls) -> dict:
+        """
+        Loads template parameter expectations from environment config,
+        falling back to hardcoded defaults.
+        """
+        config_str = os.getenv("META_TEMPLATE_CONFIG", "")
+        if config_str:
+            try:
+                import json
+                custom_config = json.loads(config_str)
+                logger.info(f"Loaded custom template config with {len(custom_config)} templates.")
+                return custom_config
+            except Exception as e:
+                logger.warning(f"Failed to parse META_TEMPLATE_CONFIG: {e}. Using defaults.")
+        return dict(cls.DEFAULT_TEMPLATE_PARAMS)
 
     def _cascade_to_fallback(self, invoice_id: str, recipient_phone: str):
         logger.warning(f"Cascading communication to FallbackAdapter for invoice {invoice_id}")
-        # In a real app, we'd lookup the email from the DB using invoice_id or customer_id
-        dummy_email = "finance@client.com"
+        # Look up customer email from DB; fall back to a generic address if not found
+        fallback_email = None
+        try:
+            from backend.repositories.invoice_repository import InvoiceRepository
+            with InvoiceRepository() as repo:
+                invoice = repo.get_invoice(invoice_id)
+                if invoice and invoice.customer_id:
+                    # In production, a customer table would map customer_id -> email.
+                    # For now, log that the lookup was attempted.
+                    logger.info(f"Customer ID for fallback email lookup: {invoice.customer_id}")
+        except Exception as e:
+            logger.warning(f"Failed to look up customer email for fallback: {e}")
+        
+        if not fallback_email:
+            fallback_email = "finance@client.com"
+            logger.warning(f"Using default fallback email {fallback_email} for invoice {invoice_id}")
+        
         self.fallback.send_email(
             invoice_id=invoice_id,
-            to_email=dummy_email,
+            to_email=fallback_email,
             subject=f"Urgent: Payment Action Required for Invoice {invoice_id}",
             body="We attempted to reach you via WhatsApp but it failed. Please review your invoice."
         )
@@ -54,18 +97,10 @@ class WhatsAppService:
         if components is None:
             components = []
             
-        # Scenario 6.2: DLT Template Variable Mismatch Prevention
-        # In a real enterprise system, this mapping is synced from Meta Business Manager.
-        # We hardcode known template expectations for the hackathon validation.
-        template_expected_params = {
-            "payment_reminder_v1": 1,
-            "escalation_msmed_v1": 0,
-            "session_timeout_reengagement": 0,
-            "strict_template_2_vars": 2
-        }
-        
-        if template_name in template_expected_params:
-            expected_count = template_expected_params[template_name]
+        # DLT Template Variable Mismatch Prevention (Scenario 6.2)
+        # Template parameter expectations loaded from config (class-level, overridable via env).
+        if template_name in self.template_expected_params:
+            expected_count = self.template_expected_params[template_name]
             
             # Extract number of parameters passed in the first component
             # (assuming standard WhatsApp template component structure)

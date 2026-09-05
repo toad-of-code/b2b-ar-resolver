@@ -1,9 +1,11 @@
 import logging
+import razorpay
 from decimal import Decimal
 from datetime import datetime, date, timezone
 from rq.decorators import job
 from rq import Retry
 from backend.core.queue import redis_conn
+from backend.core.config import settings
 from backend.repositories.invoice_repository import InvoiceRepository
 from backend.models.invoice import InvoiceDB
 from backend.models.audit import AuditLogDB
@@ -15,6 +17,43 @@ logger = logging.getLogger(__name__)
 
 # RQ requires a Retry object for exponential backoff on API failure (Scenario 5.3)
 retry_policy = Retry(max=3, interval=[10, 60, 300])
+
+
+def _fetch_razorpay_due_date(invoice_id: str) -> datetime:
+    """
+    Fetches the actual due_date of an invoice from the Razorpay Invoice API.
+    Falls back to datetime.now(UTC) if the API call fails.
+    """
+    try:
+        client = razorpay.Client(auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET))
+        invoice_data = client.invoice.fetch(invoice_id)
+        # Razorpay returns expire_by / due_date as a Unix timestamp
+        due_ts = invoice_data.get("expire_by") or invoice_data.get("due_date")
+        if due_ts:
+            return datetime.fromtimestamp(int(due_ts), tz=timezone.utc)
+        logger.warning(f"No due_date found in Razorpay response for invoice {invoice_id}. Using current time.")
+    except Exception as e:
+        logger.warning(f"Failed to fetch due_date from Razorpay for invoice {invoice_id}: {e}. Using current time.")
+    return datetime.now(timezone.utc)
+
+
+def _resolve_invoice_from_phone(phone_number: str, session) -> str:
+    """
+    Resolves an invoice_id from the sender's phone number by querying the database
+    for active (non-paid) invoices associated with that phone.
+    Returns the invoice_id of the oldest unpaid invoice, or None if no match.
+    """
+    try:
+        invoice = session.query(InvoiceDB).filter(
+            InvoiceDB.customer_phone == phone_number,
+            InvoiceDB.current_state != 'paid'
+        ).order_by(InvoiceDB.due_date.asc()).first()
+        if invoice:
+            logger.info(f"Resolved phone {phone_number} to invoice {invoice.id}")
+            return invoice.id
+    except Exception as e:
+        logger.warning(f"Failed to resolve invoice from phone {phone_number}: {e}")
+    return None
 
 def _log_audit(session, invoice_id: str, action: str, from_state: str, to_state: str, payload: dict = None):
     """
@@ -53,14 +92,14 @@ def process_razorpay_event(webhook_payload: dict):
         if not invoice_db:
             # This is the first time we've seen this invoice fail. Upsert it.
             logger.info(f"Creating new invoice {invoice_id} from webhook.")
+            # Fetch the real due_date from Razorpay's Invoice API
+            real_due_date = _fetch_razorpay_due_date(invoice_id)
             invoice_db = InvoiceDB(
                 id=invoice_id,
                 amount=amount,
                 current_state='new',
                 customer_id=customer_id,
-                # In a real app, due_date would be fetched from Razorpay's Invoice API.
-                # For testing time logic, we'll assume it was due exactly today.
-                due_date=datetime.now(timezone.utc)
+                due_date=real_due_date
             )
             repo._session.add(invoice_db)
             repo._session.flush()
@@ -127,19 +166,26 @@ def process_whatsapp_message(webhook_payload: dict):
             for msg in messages:
                 if msg.get("type") == "text":
                     raw_text = msg.get("text", {}).get("body", "")
-                    
-                    # Hack: The webhook doesn't inherently contain the invoice_id unless passed in metadata.
-                    # For this implementation, we will extract it from the text or pass it explicitly in testing.
-                    # Assuming we can find the invoice context in our DB (e.g., by matching phone number).
-                    # Here we will just parse the intent for now.
                     intent_data = parse_client_intent(raw_text)
                     
-                    # For demonstration, assume invoice_id was mapped. 
-                    # We will mock the invoice_id lookup via a dummy context.
-                    # Let's say it's passed in metadata for testing.
-                    invoice_id = msg.get("context", {}).get("id") 
+                    # Resolve invoice_id: first try explicit context (e.g., reply metadata),
+                    # then fall back to phone-number-based DB lookup
+                    invoice_id = msg.get("context", {}).get("id")
                     if not invoice_id:
-                        logger.warning("No context invoice_id found in WhatsApp message.")
+                        # Extract sender phone from the WhatsApp contacts field
+                        contacts = value.get("contacts", [])
+                        sender_phone = None
+                        if contacts:
+                            sender_phone = contacts[0].get("wa_id")
+                        if not sender_phone:
+                            sender_phone = msg.get("from", "")
+                        
+                        if sender_phone:
+                            with InvoiceRepository() as phone_repo:
+                                invoice_id = _resolve_invoice_from_phone(sender_phone, phone_repo._session)
+                    
+                    if not invoice_id:
+                        logger.warning("Could not resolve invoice_id from context or phone number in WhatsApp message.")
                         continue
                     
                     with InvoiceRepository() as repo:

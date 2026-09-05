@@ -96,7 +96,23 @@ def parse_client_intent(raw_text: str, invoice_context: str = "") -> B2BUserInte
     except Exception as e:
         # Fallback for API failures or unrecoverable validation errors.
         # Ensure we return a safe default to trigger the Zero Trust Hard Lock logic.
-        print(f"Error parsing intent via LLM: {e}")
+        logger.error(f"Error parsing intent via LLM: {e}")
+        
+        # Alert DevOps team that the primary NLP engine is degrading
+        try:
+            from backend.core.config import settings
+            if settings.SLACK_WEBHOOK_URL:
+                import requests as _req
+                _req.post(
+                    settings.SLACK_WEBHOOK_URL,
+                    json={"text": f"⚠️ *LLM DEGRADATION ALERT* ⚠️\n"
+                                  f"Intent parsing failed: `{e}`\n"
+                                  f"Defaulting to UNKNOWN (Zero Trust Hard Lock)."},
+                    timeout=10
+                )
+        except Exception:
+            pass  # Alerting failure should never block the fallback
+        
         return B2BUserIntent(
             intent_type=IntentType.UNKNOWN,
             is_angry=False,

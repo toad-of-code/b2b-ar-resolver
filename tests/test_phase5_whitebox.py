@@ -109,7 +109,7 @@ def test_process_whatsapp_missing_context(mock_logger, mock_parse):
         "entry": [{"changes": [{"value": {"messages": [{"type": "text", "text": {"body": "hello"}}]}}]}]
     }
     process_whatsapp_message(payload)
-    mock_logger.warning.assert_called_once_with("No context invoice_id found in WhatsApp message.")
+    mock_logger.warning.assert_called_once_with("Could not resolve invoice_id from context or phone number in WhatsApp message.")
 
 
 @patch('backend.workers.tasks.InvoiceRepository')
