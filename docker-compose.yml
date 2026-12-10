@@ -144,6 +144,8 @@ services:
   proxy:
     image: caddy:2.8-alpine
     restart: unless-stopped
+    environment:
+      BACKEND_SITE_ADDRESS: ${BACKEND_SITE_ADDRESS:-:80}
     depends_on:
       api:
         condition: service_healthy
