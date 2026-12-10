@@ -25,7 +25,7 @@ export default function Dashboard() {
 
   const fetchInvoices = useCallback(async () => {
     try {
-      const res = await apiFetch("/api/v1/invoices?limit=200", { cache: "no-store" })
+      const res = await apiFetch("/api/v1/invoices/?limit=200", { cache: "no-store" })
       if (!res.ok) {
         throw new Error(`API returned HTTP ${res.status}`)
       }

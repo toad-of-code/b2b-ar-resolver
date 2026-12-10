@@ -41,6 +41,7 @@ class AuditLogResponse(BaseModel):
     created_at: Optional[datetime] = None
 
 
+@router.get("", response_model=List[InvoiceResponse], include_in_schema=False)
 @router.get("/", response_model=List[InvoiceResponse])
 def get_invoices(
     request: Request,
