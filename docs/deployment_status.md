@@ -142,4 +142,37 @@
     - Second isolated browser profile at `https://b2b-ar-resolver.vercel.app/` saw `0` invoices.
     - Burst probe against `/api/v1/demo/simulate-async` triggered `HTTP 429` (`DEMO_RATE_LIMIT_PER_MIN=30`) on request `31`.
 
-- **Next Step:** Awaiting owner approval to proceed to **Phase F** (CI workflow, operations/rollback docs, and final handover).
+- **Next Step:** Proceeded to **Phase F** per owner approval.
+
+---
+
+## Phase F — CI/CD, Operations & Final Handover (DONE — Gate F Passed)
+
+- **Changes Implemented:**
+  - [.github/workflows/ci.yml](../.github/workflows/ci.yml): Added automated GitHub Actions CI (`backend-tests` with PostgreSQL 16 + Redis 7 services running `init_db` and `pytest -q -k "not test_live_"`, plus `frontend-checks` running `npm ci`, `npm run lint`, and `npm run build`). Manual backend deployment preserved (`deploy.yml` intentionally omitted).
+  - **Trusted Proxy & Spoofing Protection:** Updated [Caddyfile](../Caddyfile) (`header_up X-Forwarded-For {remote_host}`, `header_up X-Real-IP {remote_host}`) and restricted Uvicorn `--forwarded-allow-ips` in [docker-compose.yml](../docker-compose.yml) and [backend/Dockerfile](../backend/Dockerfile) to private/loopback CIDRs (`127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`).
+  - **Bounded Demo-Session Cleanup:** Added `DEMO_MAX_INVOICES=500` and `DEMO_RETENTION_HOURS=24` in [backend/core/config.py](../backend/core/config.py) and `_prune_demo_invoices` in [backend/api/routes/demo.py](../backend/api/routes/demo.py) (escaped `inv\_demo\_%`, deletes expired/excess synthetic invoices and their synthetic audit logs without ever touching non-demo records).
+  - [docs/operations.md](../docs/operations.md): Documented environment variables, startup/shutdown, monitoring, PostgreSQL `pg_dump`/restore, manual redeployment/rollback, and Azure for Students credit monitoring & budget alerts.
+  - [README.md](../README.md) & [docs/screenshots/dashboard.png](../docs/screenshots/dashboard.png): Updated with live URLs, architecture diagram, technology stack, live dashboard screenshot, Docker/Vercel deployment instructions, and explicit disclosure that all AI/payment/messaging integrations are simulated in the `₹0` public demo.
+
+- **Gate F Verification Results:**
+  - **Full Non-Live Test Suite (`python -m pytest -q -k "not test_live_"`):** **`96 passed, 4 deselected`** in 79.56s (all 95 existing non-live tests including all 3 Redis-backed Phase 5 tests + bounded demo cleanup preservation test).
+  - **Frontend Checks:** `cd frontend; npm run lint` (`0` errors, `0` warnings) and `NEXT_PUBLIC_API_BASE_URL=https://b2b-ar-demo.duckdns.org npm run build` passed.
+  - **Repository & Git History Secret Scan:** Scanned all `113` tracked files (`0` non-example `.env` files) and full `git log --all -p` history; zero real credentials or private keys committed.
+  - **Live Public Deployment & Spoofing Check:**
+    - `GET https://b2b-ar-demo.duckdns.org/health` → `200` `{"status":"ok","checks":{"redis":"ok","database":"ok"}}`
+    - `GET https://b2b-ar-resolver.vercel.app/` → `200`
+    - Spoofed `X-Forwarded-For` (`203.0.113.1..31`) & `X-Real-IP` (`198.51.100.1..31`) burst against `https://b2b-ar-demo.duckdns.org/api/v1/demo/simulate-async` still triggered `HTTP 429` on request `31`, and Redis `demo_rl:*` keys recorded only the true client IP.
+
+---
+
+## Final Acceptance Checklist
+
+- [x] Existing business logic and state machine preserved; `96` non-live tests pass (`4` live HF Router tests documented in Phase D pre-deployment section).
+- [x] All 12 demo scenarios verified both locally and end-to-end from the deployed Vercel UI (`https://b2b-ar-resolver.vercel.app`).
+- [x] Real RQ worker processes queued jobs; scheduled jobs (`--with-scheduler`) and exponential backoff retries verified.
+- [x] PostgreSQL and Redis AOF persist data across container restarts.
+- [x] Public demo uses synthetic session-isolated data only, bounded retention/rate-limiting, trusted-proxy anti-spoofing, protected mutations, and zero external network calls.
+- [x] Fresh clone documented; zero secrets committed; internal ports (`5432`, `6379`, `8000`) closed publicly.
+- [x] Backend (`https://b2b-ar-demo.duckdns.org`) and frontend (`https://b2b-ar-resolver.vercel.app`) verified over HTTPS with strict CORS.
+- [x] Strict ₹0 out-of-pocket configuration verified (Vercel Hobby + Azure for Students spending limit enabled; optional live LLM and auto-deploy remain off).
