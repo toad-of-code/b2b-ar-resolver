@@ -117,4 +117,29 @@
   - **Persistence Across Restart (`docker compose restart db redis api worker`):**
     - After restart, all containers returned healthy, `https://b2b-ar-demo.duckdns.org/health` returned `ok`, all `12` PostgreSQL invoices persisted, and Redis AOF sentinel key `gated:persist_check` returned `ok`.
 
-- **Next Step:** Awaiting owner approval to proceed to **Phase E** (Vercel Hobby frontend deployment and updating `FRONTEND_ORIGINS` on the backend).
+- **Next Step:** Proceeded to **Phase E** per owner approval.
+
+---
+
+## Phase E — Frontend & End-to-End Validation (DONE — Gate E Passed)
+
+- **Deployed URLs (`₹0` out-of-pocket):**
+  - **Frontend (Vercel Hobby):** `https://b2b-ar-resolver.vercel.app` (root directory `frontend`, production branch `deploy/portfolio-demo`, `NEXT_PUBLIC_API_BASE_URL=https://b2b-ar-demo.duckdns.org`).
+  - **Backend (Azure for Students):** `https://b2b-ar-demo.duckdns.org` (`FRONTEND_ORIGINS=https://b2b-ar-resolver.vercel.app` configured in mode-600 `.env`, `api` container recreated).
+- **Pre-Deploy & Integration Fixes Applied:**
+  - Added [frontend/src/components/demo_simulator.tsx](../frontend/src/components/demo_simulator.tsx) and updated [frontend/src/app/page.tsx](../frontend/src/app/page.tsx) and [frontend/src/components/invoice_table.tsx](../frontend/src/components/invoice_table.tsx) with interactive triggers for all 12 demo scenarios (`POST /api/v1/demo/simulate-async` + job polling), loading/error states, and visible simulated sandbox indicators.
+  - Eliminated a browser Mixed-Content `307` redirect on `GET /api/v1/invoices?limit=200` by adding `@router.get("")` alongside `@router.get("/")` in [backend/api/routes/invoices.py](../backend/api/routes/invoices.py), calling `/api/v1/invoices/?limit=200` in [frontend/src/app/page.tsx](../frontend/src/app/page.tsx), and adding `--proxy-headers --forwarded-allow-ips=*` to Uvicorn in [docker-compose.yml](../docker-compose.yml) and [backend/Dockerfile](../backend/Dockerfile).
+
+- **Gate E Verification Results:**
+  - **Deployment Branch & Bundle Check (`https://b2b-ar-resolver.vercel.app/`):** HTTP `200`, contains `Interactive Demo Simulator` and `Public Demo` badge, references `b2b-ar-demo.duckdns.org` (`0` occurrences of `localhost:8000`, `0` leaked secrets across all 7 JS chunks).
+  - **HTTPS & CORS Check:** `OPTIONS` preflight with `Origin: https://b2b-ar-resolver.vercel.app` returned `200` (`Access-Control-Allow-Origin: https://b2b-ar-resolver.vercel.app`); `Origin: https://evil.example.com` returned `400` with no `Access-Control-Allow-Origin`.
+  - **Headless Chrome E2E Test Against `https://b2b-ar-resolver.vercel.app/`:**
+    - Initial table rows: `0` (clean isolated session).
+    - Clicked and completed all **12 demo scenarios** via async RQ worker (`promise_to_pay`, `dispute`, `partial_payment`, `missing_po`, `ledger_conflict`, `neft_payment`, `contact_update`, `payment_failed`, `mandate_failure`, `virtual_account_credited`, `voice_recovery`, `payment_captured`).
+    - Browser table rendered all `12` invoices; clicking invoice row expanded `Audit Trail` in the DOM.
+    - Console errors: `[]` (`0`), Page errors: `[]` (`0`), Network failures: `[]` (`0`), HTTP `>=400` responses: `[]` (`0`).
+  - **Multi-Session Isolation & Rate Limiting:**
+    - Second isolated browser profile at `https://b2b-ar-resolver.vercel.app/` saw `0` invoices.
+    - Burst probe against `/api/v1/demo/simulate-async` triggered `HTTP 429` (`DEMO_RATE_LIMIT_PER_MIN=30`) on request `31`.
+
+- **Next Step:** Awaiting owner approval to proceed to **Phase F** (CI workflow, operations/rollback docs, and final handover).
