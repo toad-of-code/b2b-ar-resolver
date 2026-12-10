@@ -165,6 +165,45 @@ def _enforce_rate_limit(request: Request) -> None:
         _local_rate_buckets[client_ip] = bucket
 
 
+def _prune_demo_invoices(db: Session) -> int:
+    """
+    Bounded retention cleanup for synthetic demo records (`inv_demo_%`).
+    Prunes expired or excess synthetic invoices to prevent unbounded DB growth,
+    while never touching non-demo invoices or their audit records.
+    """
+    prune_ids: set[str] = set()
+
+    demo_like = "inv\\_demo\\_%"
+    if settings.DEMO_RETENTION_HOURS > 0:
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=settings.DEMO_RETENTION_HOURS)
+        expired_rows = (
+            db.query(InvoiceDB.id)
+            .filter(InvoiceDB.id.like(demo_like, escape="\\"), InvoiceDB.created_at < cutoff)
+            .all()
+        )
+        prune_ids.update(row[0] for row in expired_rows)
+
+    if settings.DEMO_MAX_INVOICES > 0:
+        total_demo = db.query(InvoiceDB.id).filter(InvoiceDB.id.like(demo_like, escape="\\")).count()
+        excess = total_demo - len(prune_ids) - settings.DEMO_MAX_INVOICES
+        if excess > 0:
+            query = db.query(InvoiceDB.id).filter(InvoiceDB.id.like(demo_like, escape="\\"))
+            if prune_ids:
+                query = query.filter(~InvoiceDB.id.in_(prune_ids))
+            oldest_rows = query.order_by(InvoiceDB.created_at.asc()).limit(excess).all()
+            prune_ids.update(row[0] for row in oldest_rows)
+
+    if not prune_ids:
+        return 0
+
+    id_list = list(prune_ids)
+    db.query(AuditLogDB).filter(AuditLogDB.invoice_id.in_(id_list)).delete(synchronize_session=False)
+    deleted = db.query(InvoiceDB).filter(InvoiceDB.id.in_(id_list)).delete(synchronize_session=False)
+    db.commit()
+    logger.info("Pruned %d expired/excess synthetic demo invoices.", deleted)
+    return deleted
+
+
 def _create_test_invoice(
     db: Session,
     customer_id: str,
@@ -175,6 +214,13 @@ def _create_test_invoice(
     session_tag: Optional[str] = None,
 ) -> InvoiceDB:
     """Creates a synthetic test invoice for demo purposes."""
+    if settings.PUBLIC_DEMO_MODE:
+        try:
+            _prune_demo_invoices(db)
+        except Exception as exc:
+            logger.warning("Bounded demo cleanup skipped due to error: %s", exc)
+            db.rollback()
+
     if session_tag:
         invoice_id = f"inv_demo_{session_tag}_{uuid.uuid4().hex[:6]}"
     else:
@@ -508,13 +554,14 @@ def reset_demo_data(
         ):
             raise HTTPException(status_code=401, detail="Invalid or missing demo admin token.")
 
-    demo_invoices = db.query(InvoiceDB).filter(InvoiceDB.id.like("inv_demo_%")).all()
+    demo_like = "inv\\_demo\\_%"
+    demo_invoices = db.query(InvoiceDB).filter(InvoiceDB.id.like(demo_like, escape="\\")).all()
     count = len(demo_invoices)
 
     for inv in demo_invoices:
         db.query(AuditLogDB).filter(AuditLogDB.invoice_id == inv.id).delete()
 
-    db.query(InvoiceDB).filter(InvoiceDB.id.like("inv_demo_%")).delete()
+    db.query(InvoiceDB).filter(InvoiceDB.id.like(demo_like, escape="\\")).delete(synchronize_session=False)
     db.commit()
 
     return {"status": "ok", "invoices_deleted": count}

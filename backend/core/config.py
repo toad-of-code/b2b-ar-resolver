@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     ENABLE_DEMO_RESET: bool = False
     DEMO_ADMIN_TOKEN: str = ""
     DEMO_RATE_LIMIT_PER_MIN: int = 30
+    DEMO_MAX_INVOICES: int = 500
+    DEMO_RETENTION_HOURS: int = 24
 
     # Razorpay Credentials (required unless MOCK_EXTERNAL_SERVICES or PUBLIC_DEMO_MODE is enabled)
     RAZORPAY_WEBHOOK_SECRET: str = ""

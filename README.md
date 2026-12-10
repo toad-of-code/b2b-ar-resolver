@@ -16,11 +16,17 @@
     A comprehensive B2B collections and AR reconciliation agent designed to handle payment negotiations dynamically.
     <br />
     <br />
+    <a href="https://b2b-ar-resolver.vercel.app"><strong>Live Public Demo »</strong></a>
+    ·
+    <a href="https://b2b-ar-demo.duckdns.org/health">API Health</a>
+    ·
     <a href="https://github.com/toad-of-code/b2b-ar-resolver/issues/new?labels=bug&template=bug_report.md">Report Bug</a>
     ·
     <a href="https://github.com/toad-of-code/b2b-ar-resolver/issues/new?labels=enhancement&template=feature_request.md">Request Feature</a>
   </p>
 </div>
+
+> **Public Demo Disclosure (₹0 Sandbox):** The live deployment at [b2b-ar-resolver.vercel.app](https://b2b-ar-resolver.vercel.app) runs with `PUBLIC_DEMO_MODE=True`, `MOCK_EXTERNAL_SERVICES=True`, and `ENABLE_LIVE_LLM=False`. **All external integrations are simulated**: no real Razorpay charges, payment links, virtual accounts, MCP calls, WhatsApp/Twilio/SES messages, Slack alerts, or live Hugging Face LLM inference are executed. All generated links and IDs (e.g., `plink_mock_*`, `va_mock_*`, `https://mock.razorpay.local/*`) are inert. The deterministic state machine, PostgreSQL persistence, immutable audit trail, and Redis/RQ asynchronous worker execution run live.
 
 <!-- TABLE OF CONTENTS -->
 <details>
@@ -92,6 +98,30 @@ Absolutely. Chasing B2B payments is a massive bottleneck. Late payments strangle
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
+### Dashboard Screenshot
+
+![AR Collections Agent Dashboard](docs/screenshots/dashboard.png)
+
+### Architecture Overview
+
+```
+Browser (Vercel Hobby: Next.js 16)
+   │  HTTPS + X-Demo-Session
+   ▼
+Caddy 2.8 Reverse Proxy (:80 / :443, Let's Encrypt TLS)
+   │  overwrites X-Forwarded-For / X-Real-IP
+   ▼
+FastAPI API (:8000 internal) ──▶ PostgreSQL 16 (:5432 internal)
+   │                              ▲
+   ▼                              │
+Redis 7 AOF (:6379 internal) ◀── RQ Worker (--with-scheduler, b2b_tasks)
+```
+
+- **Frontend:** Next.js 16, React 19, TypeScript, Tailwind CSS v4, `@base-ui/react`, Lucide icons
+- **Backend & Worker:** Python 3.12, FastAPI, SQLAlchemy 2, `transitions` finite state machine, Pydantic v2, Redis, RQ (`unique=True` idempotency + scheduler)
+- **Data & Proxy:** PostgreSQL 16, Redis 7 (AOF persistence), Caddy 2.8 (automatic HTTPS)
+- **Public Demo Guardrails:** Per-browser SHA-256 session isolation, trusted-proxy IP rate limiting (`30 req/min`), bounded synthetic DB cleanup (`DEMO_MAX_INVOICES=500`, `DEMO_RETENTION_HOURS=24`), disabled public webhooks, and protected admin reset.
+
 ### Built With
 
 * [![Next][Next.js]][Next-url]
@@ -156,45 +186,37 @@ To get a local copy up and running, follow these simple steps.
 
 ### Prerequisites
 
-* Node.js (v18+)
-* Python (3.10+)
-* PostgreSQL
-* Redis
+* Docker & Docker Compose (recommended for full stack), **or**
+* Node.js (v20+ LTS), Python (3.12+), PostgreSQL 16, Redis 7
 
-### Installation
+### Installation (Docker Compose — Recommended)
 
-#### Backend Setup
-
-1. Navigate to the `backend/` directory:
+1. Copy the root environment template and configure local values:
    ```bash
-   cd backend
+   cp .env.example .env
    ```
-2. Install dependencies:
+2. Build and start PostgreSQL, Redis, schema initializer, FastAPI API, RQ worker, and Caddy locally:
    ```bash
-   pip install -r requirements.txt
+   docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
    ```
-3. Setup `.env` file from `.env.example` if available.
-4. Run the server (from the repository root directory to ensure module path resolution):
+3. Verify backend health:
    ```bash
-   # From project root directory
-   uvicorn backend.main:app --reload --port 8000
+   curl http://127.0.0.1:8000/health
    ```
-   *(If you are currently inside `backend/`, navigate back to root with `cd ..` before running)*
-
-#### Frontend Setup
-
-1. Navigate to the `frontend/` directory:
+4. Start the frontend in a separate terminal:
    ```bash
    cd frontend
-   ```
-2. Install NPM packages:
-   ```bash
-   npm install
-   ```
-3. Run the development server:
-   ```bash
+   cp .env.example .env.local
+   npm ci
    npm run dev
    ```
+   Open `http://localhost:3000`.
+
+### Production Deployment & Operations
+
+- **Frontend:** Deployed on Vercel Hobby (root directory `frontend`, branch `deploy/portfolio-demo`, `NEXT_PUBLIC_API_BASE_URL` pointing to the HTTPS backend).
+- **Backend:** Deployed on an Ubuntu 24.04 VM via `docker compose up -d --build` (without `docker-compose.local.yml`, so PostgreSQL `5432`, Redis `6379`, and FastAPI `8000` are never publicly exposed; only Caddy `80`/`443` is exposed).
+- **Runbook & Status:** See [docs/operations.md](docs/operations.md) for backups, restores, rollbacks, and Azure credit alerts, and [docs/deployment_status.md](docs/deployment_status.md) for verified deployment gates.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

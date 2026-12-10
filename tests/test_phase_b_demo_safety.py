@@ -214,3 +214,50 @@ def test_demo_simulate_async_enqueues_and_polls():
         cross = client.get("/api/v1/demo/jobs/job_demo_123", headers={"X-Demo-Session": "other_sess"})
         assert cross.status_code == 403
 
+
+def test_bounded_demo_cleanup_preserves_real_records():
+    from datetime import datetime, timedelta, timezone
+    from decimal import Decimal
+    from backend.api.routes.demo import _prune_demo_invoices
+    from backend.models.audit import AuditLogDB
+    from backend.models.invoice import InvoiceDB
+
+    db = SessionLocal()
+    try:
+        real_id = "inv_real_protected_001"
+        old_demo_id = "inv_demo_expired_test_001"
+        new_demo_1 = "inv_demo_recent_test_001"
+        new_demo_2 = "inv_demo_recent_test_002"
+
+        # Clean any leftovers from previous runs
+        for iid in (real_id, old_demo_id, new_demo_1, new_demo_2):
+            db.query(AuditLogDB).filter(AuditLogDB.invoice_id == iid).delete(synchronize_session=False)
+            db.query(InvoiceDB).filter(InvoiceDB.id == iid).delete(synchronize_session=False)
+        db.commit()
+
+        now = datetime.now(timezone.utc)
+        db.add(InvoiceDB(id=real_id, amount=Decimal("1000"), current_state="new", customer_id="c_real", created_at=now - timedelta(days=30)))
+        db.add(InvoiceDB(id=old_demo_id, amount=Decimal("1000"), current_state="new", customer_id="c_demo", created_at=now - timedelta(hours=48)))
+        db.add(InvoiceDB(id=new_demo_1, amount=Decimal("1000"), current_state="new", customer_id="c_demo", created_at=now - timedelta(minutes=10)))
+        db.add(InvoiceDB(id=new_demo_2, amount=Decimal("1000"), current_state="new", customer_id="c_demo", created_at=now))
+        db.flush()
+        db.add(AuditLogDB(invoice_id=real_id, action="real_created", from_state=None, to_state="new"))
+        db.add(AuditLogDB(invoice_id=old_demo_id, action="demo_created", from_state=None, to_state="new"))
+        db.commit()
+
+        with patch.object(settings, "DEMO_RETENTION_HOURS", 24), \
+             patch.object(settings, "DEMO_MAX_INVOICES", 1):
+            pruned = _prune_demo_invoices(db)
+            assert pruned >= 2
+
+        assert db.query(InvoiceDB).filter(InvoiceDB.id == real_id).first() is not None
+        assert db.query(AuditLogDB).filter(AuditLogDB.invoice_id == real_id).first() is not None
+        assert db.query(InvoiceDB).filter(InvoiceDB.id == old_demo_id).first() is None
+        assert db.query(InvoiceDB).filter(InvoiceDB.id.like("inv\\_demo\\_%", escape="\\")).count() <= 1
+    finally:
+        for iid in (real_id, old_demo_id, new_demo_1, new_demo_2):
+            db.query(AuditLogDB).filter(AuditLogDB.invoice_id == iid).delete(synchronize_session=False)
+            db.query(InvoiceDB).filter(InvoiceDB.id == iid).delete(synchronize_session=False)
+        db.commit()
+        db.close()
+
