@@ -11,7 +11,10 @@ Architecture Reference: mcp_integration_deep_dive.md Section 4.1
 import asyncio
 import base64
 import logging
+import uuid
 from typing import Optional
+
+from backend.core.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -76,8 +79,34 @@ class RazorpayMCPClient:
     async def call_tool(self, tool_name: str, arguments: dict) -> dict:
         """
         Generic method to call any Razorpay MCP tool by name.
-        Returns the tool result as a dictionary.
+        Returns inert simulated payloads when external services are mocked.
         """
+        if settings.should_mock_external:
+            suffix = uuid.uuid4().hex[:8]
+            logger.info(f"[SIMULATED MCP] Tool '{tool_name}' called with args={arguments}")
+            if tool_name == "fetch_settlement_recon_details":
+                return {
+                    "simulated": True,
+                    "verified": True,
+                    "status": "settled",
+                    "utr": f"MOCKUTR{suffix.upper()}",
+                    "invoice_id": arguments.get("invoice_id"),
+                }
+            if tool_name == "create_registration_link":
+                return {
+                    "simulated": True,
+                    "id": f"inv_mock_reg_{suffix}",
+                    "short_url": f"https://mock.razorpay.local/mandate/{suffix}",
+                    "status": "issued",
+                }
+            return {
+                "simulated": True,
+                "tool": tool_name,
+                "id": f"mcp_mock_{suffix}",
+                "short_url": f"https://mock.razorpay.local/{tool_name}/{suffix}",
+                "status": "simulated",
+            }
+
         session = await self._get_session()
         try:
             result = await session.call_tool(tool_name, arguments=arguments)

@@ -1,0 +1,12 @@
+services:
+  api:
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  redis:
+    ports:
+      - "127.0.0.1:6379:6379"
+
+  proxy:
+    ports: !override
+      - "127.0.0.1:8080:80"

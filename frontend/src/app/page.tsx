@@ -12,7 +12,7 @@ import {
   Phone,
 } from "lucide-react"
 
-const API_BASE = "http://localhost:8000"
+import { apiFetch } from "@/lib/api"
 
 export default function Dashboard() {
   const [invoices, setInvoices] = useState<Invoice[]>([])
@@ -21,7 +21,7 @@ export default function Dashboard() {
 
   const fetchInvoices = useCallback(async () => {
     try {
-      const res = await fetch(`${API_BASE}/api/v1/invoices?limit=200`, { cache: "no-store" })
+      const res = await apiFetch("/api/v1/invoices?limit=200", { cache: "no-store" })
       if (res.ok) {
         const data = await res.json()
         setInvoices(data)
@@ -35,9 +35,16 @@ export default function Dashboard() {
   }, [])
 
   useEffect(() => {
-    fetchInvoices()
-    const interval = setInterval(fetchInvoices, 5000)
-    return () => clearInterval(interval)
+    const initialTimer = setTimeout(() => {
+      void fetchInvoices()
+    }, 0)
+    const interval = setInterval(() => {
+      void fetchInvoices()
+    }, 5000)
+    return () => {
+      clearTimeout(initialTimer)
+      clearInterval(interval)
+    }
   }, [fetchInvoices])
 
   // Stats

@@ -12,7 +12,7 @@ import {
 import { Badge } from "@/components/ui/badge"
 import { ChevronDown, ChevronRight } from "lucide-react"
 
-const API_BASE = "http://localhost:8000"
+import { apiFetch } from "@/lib/api"
 
 export interface Invoice {
   id: string
@@ -69,7 +69,7 @@ function AuditTrail({ invoiceId }: { invoiceId: string }) {
   const [loading, setLoading] = React.useState(true)
 
   React.useEffect(() => {
-    fetch(`${API_BASE}/api/v1/invoices/${invoiceId}/audit`)
+    apiFetch(`/api/v1/invoices/${invoiceId}/audit`)
       .then((r) => r.json())
       .then(setLogs)
       .catch(() => setLogs([]))

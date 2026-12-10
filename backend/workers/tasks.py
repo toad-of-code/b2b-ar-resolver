@@ -31,8 +31,11 @@ def _get_razorpay_client():
 def _fetch_razorpay_due_date(invoice_id: str) -> datetime:
     """
     Fetches the actual due_date of an invoice from the Razorpay Invoice API.
-    Falls back to datetime.now(UTC) if the API call fails.
+    Falls back to datetime.now(UTC) if mocked or if the API call fails.
     """
+    if settings.should_mock_external:
+        logger.info(f"[SIMULATED Razorpay] Skipping live due_date fetch for {invoice_id}.")
+        return datetime.now(timezone.utc)
     try:
         client = _get_razorpay_client()
         invoice_data = client.invoice.fetch(invoice_id)

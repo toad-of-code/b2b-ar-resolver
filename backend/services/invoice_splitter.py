@@ -1,5 +1,6 @@
 import razorpay
 import time
+import uuid
 import logging
 from backend.core.config import settings
 
@@ -18,6 +19,8 @@ class InvoiceSplitterService:
     def __init__(self, razorpay_client=None):
         if razorpay_client:
             self.client = razorpay_client
+        elif settings.should_mock_external is True:
+            self.client = None
         else:
             self.client = razorpay.Client(auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET))
 
@@ -50,6 +53,18 @@ class InvoiceSplitterService:
             "reminder_enable": True,
             "expire_by": int(time.time()) + (7 * 24 * 60 * 60) # 7 days validity
         }
+
+        if self.client is None and settings.should_mock_external is True:
+            mock_id = f"plink_mock_{uuid.uuid4().hex[:8]}"
+            logger.info(f"[SIMULATED Razorpay] Generated mock Partial Payment Link {mock_id} for {original_invoice_id}")
+            return {
+                "id": mock_id,
+                "short_url": f"https://mock.razorpay.local/plink/{mock_id}",
+                "amount": payload["amount"],
+                "currency": "INR",
+                "status": "created",
+                "simulated": True,
+            }
 
         max_retries = 3
         for attempt in range(1, max_retries + 1):

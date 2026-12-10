@@ -1,5 +1,6 @@
 import razorpay
 import time
+import uuid
 import logging
 from backend.core.config import settings
 
@@ -18,6 +19,8 @@ class SmartCollectService:
     def __init__(self, razorpay_client=None):
         if razorpay_client:
             self.client = razorpay_client
+        elif settings.should_mock_external is True:
+            self.client = None
         else:
             self.client = razorpay.Client(auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET))
 
@@ -38,6 +41,24 @@ class SmartCollectService:
         
         if amount_expected:
             payload["amount_expected"] = int(amount_expected * 100) # Paise
+
+        if self.client is None and settings.should_mock_external is True:
+            mock_id = f"va_mock_{uuid.uuid4().hex[:8]}"
+            logger.info(f"[SIMULATED Smart Collect] Generated mock Virtual Account {mock_id} for {customer_id}")
+            return {
+                "id": mock_id,
+                "entity": "virtual_account",
+                "customer_id": customer_id,
+                "status": "active",
+                "simulated": True,
+                "receivers": [
+                    {
+                        "entity": "bank_account",
+                        "account_number": "MOCK0000123456",
+                        "ifsc": "RAZR0000000",
+                    }
+                ],
+            }
 
         max_retries = 3
         for attempt in range(1, max_retries + 1):

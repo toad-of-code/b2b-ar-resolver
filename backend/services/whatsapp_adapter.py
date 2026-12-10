@@ -14,6 +14,7 @@ except ImportError:
         def send_message(self, message, recipient_id):
             pass
 
+from backend.core.config import settings
 from backend.services.fallback_adapter import FallbackAdapter
 
 logger = logging.getLogger(__name__)
@@ -30,9 +31,9 @@ class WhatsAppService:
     }
 
     def __init__(self, fallback_adapter: FallbackAdapter = None):
-        self.token = os.getenv("META_ACCESS_TOKEN", "mock_token")
-        self.phone_number_id = os.getenv("META_PHONE_NUMBER_ID", "mock_id")
-        self.messenger = WhatsApp(self.token, self.phone_number_id)
+        self.token = settings.META_ACCESS_TOKEN or os.getenv("META_ACCESS_TOKEN", "mock_token")
+        self.phone_number_id = settings.META_PHONE_NUMBER_ID or os.getenv("META_PHONE_NUMBER_ID", "mock_id")
+        self.messenger = None if settings.should_mock_external else WhatsApp(self.token, self.phone_number_id)
         self.fallback = fallback_adapter or FallbackAdapter()
         self.template_expected_params = self._load_template_config()
 
@@ -42,7 +43,7 @@ class WhatsAppService:
         Loads template parameter expectations from environment config,
         falling back to hardcoded defaults.
         """
-        config_str = os.getenv("META_TEMPLATE_CONFIG", "")
+        config_str = settings.META_TEMPLATE_CONFIG or os.getenv("META_TEMPLATE_CONFIG", "")
         if config_str:
             try:
                 import json
@@ -121,6 +122,11 @@ class WhatsAppService:
                 raise ValueError(f"Template '{template_name}' expects {expected_count} parameters, got {actual_count}")
             
         try:
+            if settings.should_mock_external and self.messenger is None:
+                logger.info(
+                    f"[SIMULATED WhatsApp] Template '{template_name}' to {recipient_id} for invoice {invoice_id}"
+                )
+                return True
             logger.info(f"WhatsAppService: Sending template '{template_name}' to {recipient_id} for invoice {invoice_id}")
             # Ensure proper signature when testing with real library
             response = self.messenger.send_template(
@@ -153,6 +159,11 @@ class WhatsAppService:
             )
             
         try:
+            if settings.should_mock_external and self.messenger is None:
+                logger.info(
+                    f"[SIMULATED WhatsApp] Dynamic reply to {recipient_id} for invoice {invoice_id}: {text[:80]}"
+                )
+                return True
             logger.info(f"WhatsAppService: Sending dynamic reply to {recipient_id} for invoice {invoice_id}")
             response = self.messenger.send_message(
                 message=text,

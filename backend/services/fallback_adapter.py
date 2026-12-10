@@ -59,6 +59,9 @@ class FallbackAdapter:
         self._initialized_ses = True
         try:
             from backend.core.config import settings
+            if settings.should_mock_external:
+                logger.info("[SIMULATED SES] External services mocked; email will be logged only.")
+                return None
             if not settings.AWS_REGION or not settings.AWS_SES_SENDER_EMAIL:
                 logger.warning(
                     "AWS SES not configured (AWS_REGION or AWS_SES_SENDER_EMAIL missing). "
@@ -83,6 +86,9 @@ class FallbackAdapter:
         self._initialized_twilio = True
         try:
             from backend.core.config import settings
+            if settings.should_mock_external:
+                logger.info("[SIMULATED Twilio] External services mocked; voice call will be logged only.")
+                return None
             if not settings.TWILIO_ACCOUNT_SID or not settings.TWILIO_AUTH_TOKEN or not settings.TWILIO_FROM_NUMBER:
                 logger.warning(
                     "Twilio not configured (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, or TWILIO_FROM_NUMBER missing). "
@@ -144,6 +150,11 @@ class FallbackAdapter:
             f"Kripya apni accounts payable team se baat karke payment process karein. "
             f"Agar aapne already payment kar diya hai, toh please humein inform karein. Dhanyavaad."
         )
+
+        from backend.core.config import settings
+        if settings.should_mock_external or not settings.ENABLE_LIVE_LLM:
+            logger.info(f"[SIMULATED Voice Script] Using deterministic Hinglish template for invoice {invoice_id}")
+            return fallback_script
         
         try:
             from backend.services.intent_parser import get_hf_client

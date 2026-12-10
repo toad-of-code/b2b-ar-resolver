@@ -1,0 +1,118 @@
+# Deployment Status & Progress Log
+
+**Target Specification:** [B2B_AR_Deployment_Handoff.md](../B2B_AR_Deployment_Handoff.md)  
+**Branch:** `deploy/portfolio-demo` (branched from `main`)  
+**Budget:** ₹0 (strictly zero-cost portfolio demo)
+
+---
+
+## Baseline Snapshot (Before Changes)
+
+- **Git Branch:** `main` (pre-existing local changes in `LICENSE` and untracked docs/transcripts preserved)
+- **Python:** `3.12.9`
+- **Node.js / npm:** `v24.12.0` / `10.8.3`
+- **Docker / Compose:** `29.7.2` / `v5.5.0`
+- **Backend Tests (`python -m pytest -q`):** `75 passed, 5 failed, 1 skipped` (29.75s)
+  - Pre-existing failures:
+    - `tests/test_phase3_whitebox.py::test_live_messy_intent_parsing` (live HF API returned `Not Found`)
+    - `tests/test_phase3_whitebox.py::test_live_hinglish_intent_parsing` (live HF API returned `Not Found`)
+    - `tests/test_phase5_scenarios.py::test_scenario_5_1_queue_flooding` (Redis not running on `localhost:6379`)
+    - `tests/test_phase5_scenarios.py::test_scenario_5_2_memory_garbage_collection` (Redis not running on `localhost:6379`)
+    - `tests/test_phase5_scenarios.py::test_scenario_5_3_exponential_backoff_on_api_failure` (Redis not running on `localhost:6379`)
+  - Skipped: `tests/test_phase3_whitebox.py::test_live_massive_text_context_resilience`
+- **Frontend Lint (`npm run lint`):** Failed with 1 error in `frontend/src/app/page.tsx:38` (`react-hooks/set-state-in-effect`)
+- **Frontend Build (`npm run build`):** Passed (`next build`, Next.js 16.3.4 Turbopack)
+
+---
+
+## Completed Phases & Verification Evidence
+
+### Phase A — Baseline and Deployment Configuration (DONE — Gate A Passed)
+- **Files Changed / Added:**
+  - [backend/core/config.py](../backend/core/config.py): Added `REDIS_URL`, `FRONTEND_ORIGINS`, `DEMO_MODE`, `MOCK_EXTERNAL_SERVICES`, `PUBLIC_DEMO_MODE`, `ENABLE_LIVE_LLM`, `ENABLE_REAL_WEBHOOKS`, `ENABLE_DEMO_RESET`, `DEMO_ADMIN_TOKEN`, `DEMO_RATE_LIMIT_PER_MIN`, `HUGGINGFACE_API_KEY`, and Meta WhatsApp variables with fail-closed validation when enabled integrations lack credentials.
+  - [backend/core/queue.py](../backend/core/queue.py): Switched Redis connection to `settings.REDIS_URL`.
+  - [backend/main.py](../backend/main.py): Restricted `CORSMiddleware` to `settings.allowed_origins_list`; extended `/health` to verify both Redis and database connectivity (`503` if degraded).
+  - [backend/core/init_db.py](../backend/core/init_db.py): Added idempotent schema initialization (`Base`, `InvoiceDB`, `AuditLogDB`) with bounded DB readiness retry.
+  - [.env.example](../.env.example) & [frontend/.env.example](../frontend/.env.example): Documented all required and optional settings.
+  - [frontend/src/lib/api.ts](../frontend/src/lib/api.ts), [frontend/src/app/page.tsx](../frontend/src/app/page.tsx), [frontend/src/components/invoice_table.tsx](../frontend/src/components/invoice_table.tsx): Replaced hardcoded `http://localhost:8000` with shared configurable API client (rejects missing `NEXT_PUBLIC_API_BASE_URL` in production) and fixed `react-hooks/set-state-in-effect` ESLint error.
+- **Gate A Checks:**
+  - `cd frontend; npm run lint` → Passed (`0` errors, `0` warnings)
+  - `NEXT_PUBLIC_API_BASE_URL=https://api.example.test npm run build` → Passed
+  - `python -m backend.core.init_db` → Passed (DB connection verified, schema initialized idempotently)
+  - `python -m pytest -q -k "not test_live_ and not test_scenario_5_"` → `74 passed, 7 deselected in 8.97s`
+
+### Phase B — Safe Zero-Cost Demo (DONE — Gate B Passed)
+- **Files Changed / Added:**
+  - [backend/services/intent_parser.py](../backend/services/intent_parser.py): Added deterministic `_classify_demo_intent` distinguishing all demo scenarios (`partial_payment` vs `promise_to_pay`, `ledger_conflict`, `neft_payment`, `missing_po`, `dispute`, `contact_update`) without keyword-order collisions; gated live HF/Instructor behind `ENABLE_LIVE_LLM`.
+  - [backend/services/razorpay_mcp_client.py](../backend/services/razorpay_mcp_client.py), [backend/services/invoice_splitter.py](../backend/services/invoice_splitter.py), [backend/services/smart_collect.py](../backend/services/smart_collect.py), [backend/services/whatsapp_adapter.py](../backend/services/whatsapp_adapter.py), [backend/services/fallback_adapter.py](../backend/services/fallback_adapter.py), [backend/workers/tasks.py](../backend/workers/tasks.py), [backend/state_machine/callbacks.py](../backend/state_machine/callbacks.py): Guarded all outbound payment, messaging, alert, and LLM calls when `settings.should_mock_external` is enabled, returning inert simulated identifiers (`plink_mock_*`, `va_mock_*`, `https://mock.razorpay.local/*`).
+  - [backend/api/dependencies.py](../backend/api/dependencies.py) & [backend/api/routes/webhooks.py](../backend/api/routes/webhooks.py): Disabled real webhooks in `PUBLIC_DEMO_MODE`; added fail-closed secret checks, WhatsApp `GET /webhook/whatsapp` verification, `X-Hub-Signature-256` verification, and unsupported Razorpay event rejection.
+  - [backend/api/routes/demo.py](../backend/api/routes/demo.py) & [backend/api/routes/invoices.py](../backend/api/routes/invoices.py): Added `POST /api/v1/demo/simulate-async` + `GET /api/v1/demo/jobs/{job_id}` (real RQ worker path), payload/amount bounds, per-IP rate limiting, session-scoped synthetic isolation (`X-Demo-Session` / `demo_session`), and protected `/api/v1/demo/reset` (`ENABLE_DEMO_RESET` + `X-Demo-Admin-Token`).
+  - [tests/test_phase_b_demo_safety.py](../tests/test_phase_b_demo_safety.py): Added tests for all 12 scenarios with zero outbound calls, deterministic intent classification, webhook hardening, reset protection, session isolation, payload bounds, and async job enqueue/poll.
+- **Gate B Checks:**
+  - `python -m pytest -q -k "not test_live_ and not test_scenario_5_"` → `92 passed, 7 deselected in 81.87s`
+
+### Phase C — Containerization and Local Verification (DONE — Gate C Passed)
+- **Files Added / Updated:**
+  - [backend/Dockerfile](../backend/Dockerfile) (Python 3.12-slim, non-root `appuser`, root build context)
+  - [.dockerignore](../.dockerignore)
+  - [Caddyfile](../Caddyfile)
+  - [docker-compose.yml](../docker-compose.yml) (`db`, `redis`, `init`, `api`, `worker`, `proxy` with healthchecks, persistent volumes, bounded logs, and private internal network)
+  - [docker-compose.local.yml](../docker-compose.local.yml) (local override binding `127.0.0.1:8000`, `127.0.0.1:6379`, and `127.0.0.1:8080`)
+- **Gate C Checks:**
+  - `docker compose -f docker-compose.yml -f docker-compose.local.yml config --quiet` → Passed (`Compose config valid`)
+  - `docker compose -f docker-compose.yml -f docker-compose.local.yml ps` → All 5 runtime services (`db`, `redis`, `api`, `worker`, `proxy`) `Up` and healthy; `init` exited `0`
+  - `http://127.0.0.1:8000/health` & `http://127.0.0.1:8080/health` (via Caddy reverse proxy) → `{"status":"ok","checks":{"redis":"ok","database":"ok"}}`
+  - `python -m pytest -q -k "not test_live_"` → **`95 passed, 4 deselected`** in 98.37s (includes all Redis-backed `tests/test_phase5_scenarios.py` queue flooding, memory GC, and exponential backoff retry tests)
+  - **All 12 Demo Scenarios via Async RQ Worker (`POST /api/v1/demo/simulate-async` + `GET /api/v1/demo/jobs/{job_id}` via `:8080` proxy):** All 12 scenarios (`promise_to_pay`, `dispute`, `partial_payment`, `missing_po`, `ledger_conflict`, `neft_payment`, `contact_update`, `payment_failed`, `mandate_failure`, `virtual_account_credited`, `voice_recovery`, `payment_captured`) reached `status=finished` with `simulated=true` and session isolation (`Anon invoices count: 0`, `Session gatec_verify invoices count: 12`)
+  - **Scheduled Jobs (`enqueue_in` via `rq worker --with-scheduler`):** `JobStatus.SCHEDULED` → `JobStatus.FINISHED`
+  - **Persistence Across Restart (`docker compose restart db redis api worker`):** `/health` returned `ok`, all `12` PostgreSQL invoices retained, and Redis AOF sentinel key `gatec:persist_test` retained (`b'ok'`).
+
+---
+
+## Pre-Deployment Security & Integration Verification (Completed Before Phase D)
+
+1. **Port Exposure Audit (`docker-compose.yml`):**
+   - Verified via `docker compose -f docker-compose.yml config`: `db` (`5432`), `redis` (`6379`), and `api` (`8000`) publish **zero** host ports in production `docker-compose.yml`; only `proxy` (`caddy:2.8-alpine`) binds `80:80` and `443:443`. (`docker-compose.local.yml` is strictly for local dev and binds only to `127.0.0.1`.)
+2. **Production Frontend Build & Backend Integration:**
+   - Updated [frontend/src/lib/api.ts](../frontend/src/lib/api.ts) to generate and send a per-browser `X-Demo-Session` UUID from `sessionStorage` so the dashboard works seamlessly with session-isolated `PUBLIC_DEMO_MODE=True`.
+   - `cd frontend; npm ci` → Passed.
+   - `npm run lint` → Passed (`0` errors, `0` warnings).
+   - `NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8080 npm run build` → Passed (`next build`).
+   - `npm run start -- -p 3099` → Served `/` with HTTP `200`; `0` occurrences of hardcoded `localhost:8000` in `frontend/.next/static/**/*.js`.
+   - CORS verification against live Caddy proxy (`http://127.0.0.1:8080`): `OPTIONS` preflight with `Origin: http://localhost:3000` returned `200` (`Access-Control-Allow-Origin: http://localhost:3000`); `Origin: https://evil.example.com` returned `400` with no `Access-Control-Allow-Origin` header.
+3. **Demo Session Isolation Hardening:**
+   - Added [backend/core/session.py](../backend/core/session.py) deriving fixed-length 16-char SHA-256 hex tags (`inv_demo_<16-hex>_<6-hex>`), escaping SQL `LIKE` wildcards (`\`, `_`, `%`), scoping `effective_customer_id` per session in [backend/api/routes/demo.py](../backend/api/routes/demo.py) so `virtual_account_credited` / `mandate_failure` cannot resolve another visitor's invoice, and checking `GET /api/v1/demo/jobs/{job_id}` via `hmac.compare_digest`.
+   - `python -m pytest -q -k "not test_live_"` → **`95 passed, 4 deselected`** in 93.86s (including prefix-overlap and wildcard probe tests).
+   - Live container check (`http://127.0.0.1:8080`): Alice's session (`1` invoice) is completely hidden from Bob's session (`0` invoices).
+4. **Documentation of the 4 Deselected Live Integration Tests:**
+   All 4 deselected tests live in [tests/test_phase3_whitebox.py](../tests/test_phase3_whitebox.py) and target live Hugging Face Router inference (`meta-llama/Llama-3.2-3B-Instruct`), which is disabled by default (`ENABLE_LIVE_LLM=False`) to preserve ₹0 cost and deterministic demo behavior:
+   - `test_live_messy_intent_parsing` — Baseline failed (`Not Found` from HF Router API).
+   - `test_live_hinglish_intent_parsing` — Baseline failed (`Not Found` from HF Router API).
+   - `test_live_massive_text_context_resilience` — Pre-marked `@pytest.mark.skip` ("Consumes too many tokens and may exhaust free quotas").
+   - `test_live_instructor_auto_retry_validation` — Live HF Router adversarial schema-retry test.
+
+---
+
+## Phase D — Cloud Provisioning & Owner Checkpoint (Switched to Azure for Students)
+
+- **Decision & Blocker Log:**
+  - **Oracle Cloud Always Free:** Blocked — owner cannot link a debit card for Oracle account identity verification. Switched Phase D primary target to **Azure for Students** (`₹0` out-of-pocket, no payment card required, spending limit enabled).
+  - **Validated Application Unchanged:** Preserved existing Docker Compose stack (`db`, `redis`, `init`, `api`, `worker`, `proxy`), backend, and frontend without unnecessary changes.
+
+- **Verified Azure for Students Terms & Cost Estimate:**
+  - **Offer & Eligibility:** [Azure for Students](https://azure.microsoft.com/en-in/free/students/) — **$100 USD credit for 12 months**, **no credit/debit card required**, **Spending Limit enabled by default** (subscription automatically disables at `$0` or after 12 months unless manually upgraded to PAYG). Verification via accredited academic email (`.ac.in`/`.edu`), [GitHub Student Developer Pack](https://education.github.com/pack), or SheerID enrollment proof (age 18+).
+  - **12-Month Free Service Allowances:**
+    - Compute: **750 hrs/month** for `Standard_B1s` (1 vCPU, 1 GiB RAM), `Standard_B2ats_v2` (2 vCPU AMD, 1 GiB RAM), or `Standard_B2pts_v2` (2 vCPU ARM64, 1 GiB RAM). *(Note: 4 GiB RAM VMs are not in the 750-hr free compute bucket and draw from the $100 credit.)*
+    - Managed Disks: **2 × 64 GiB P6 Premium SSD (LRS)** disks free for 12 months (`~$9.29/mo` value each; must select **64 GiB P6 Premium SSD**).
+    - Bandwidth: **15 GB/month** outbound data transfer free (inbound free).
+  - **Recommended Primary Configuration (Meets ≥ 4 GB RAM):**
+    - **VM Size:** `Standard_B2als_v2` (2 vCPU, **4 GiB RAM**, AMD EPYC x64) in **Central India**: `~$0.0246/hr` = **`~$17.96/month`** (vs. `~$27.45/mo` in East US).
+    - **OS Disk:** `64 GiB P6 Premium SSD (LRS)` → **`$0.00/month`** (covered by 12-month free managed disk allowance).
+    - **Public IPv4:** Standard Static Public IPv4 (`~$0.005/hr`) → **`~$3.65/month`** (drawn from $100 credit).
+    - **Outbound Egress (<15 GB/mo):** **`$0.00/month`** (covered by free allowance).
+    - **Estimated Total Monthly Burn:** **`~$21.61/month`** (`~$22/mo`) in Central India.
+    - **Expected Deployment Lifetime on $100 Credit:** **~4.5 months** running 24/7 continuously in Central India (or up to **12 months** if VM is stopped/deallocated between demos, leaving only Static IPv4 at `~$3.65/mo`).
+  - **Maximum-Lifetime Fallback (1 GiB RAM):**
+    - `Standard_B2ats_v2` (2 vCPU, 1 GiB RAM, covered by 750 free hrs/mo) + `64 GiB P6` free disk + Standard Static IPv4 (`~$3.65/mo`) = **`~$3.65/month`** burn → lasts full **12 months** (`~$43.80` total), though 1 GiB RAM requires a 2 GB swap file and leaves minimal headroom for Docker Compose.
+
+- **Status:** Awaiting owner completion of Azure for Students registration, Ubuntu VM provisioning (`Standard_B2als_v2`, 64 GiB P6 SSD, NSG rules 22/80/443 only), SSH key setup, and DuckDNS hostname before remote Docker deployment and HTTPS verification.

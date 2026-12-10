@@ -17,6 +17,9 @@ def _send_slack_alert(message: str):
     """
     try:
         from backend.core.config import settings
+        if settings.should_mock_external:
+            logger.info(f"[SIMULATED Slack Alert] {message}")
+            return
         if not settings.SLACK_WEBHOOK_URL:
             logger.warning(f"Slack not configured. Alert logged only: {message}")
             return
@@ -37,6 +40,9 @@ def _send_slack_alert_sync(message: str):
     """
     try:
         from backend.core.config import settings
+        if settings.should_mock_external or not settings.SLACK_WEBHOOK_URL:
+            logger.info(f"[SIMULATED Slack Alert] {message}")
+            return
         response = requests.post(
             settings.SLACK_WEBHOOK_URL,
             json={"text": message},
