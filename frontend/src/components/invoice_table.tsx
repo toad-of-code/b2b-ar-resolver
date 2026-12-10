@@ -67,18 +67,34 @@ function isOverdue(dueDate?: string): boolean {
 function AuditTrail({ invoiceId }: { invoiceId: string }) {
   const [logs, setLogs] = React.useState<AuditLog[]>([])
   const [loading, setLoading] = React.useState(true)
+  const [error, setError] = React.useState<string | null>(null)
 
   React.useEffect(() => {
-    apiFetch(`/api/v1/invoices/${invoiceId}/audit`)
-      .then((r) => r.json())
-      .then(setLogs)
-      .catch(() => setLogs([]))
+    apiFetch(`/api/v1/invoices/${invoiceId}/audit`, { cache: "no-store" })
+      .then(async (r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`)
+        return r.json()
+      })
+      .then((data) => {
+        setLogs(data)
+        setError(null)
+      })
+      .catch((err) => {
+        setLogs([])
+        setError(err instanceof Error ? err.message : "Failed to load audit trail")
+      })
       .finally(() => setLoading(false))
   }, [invoiceId])
 
   if (loading) {
     return (
       <div className="py-3 px-4 text-xs text-muted-foreground">Loading audit trail...</div>
+    )
+  }
+
+  if (error) {
+    return (
+      <div className="py-3 px-4 text-xs text-red-400">Error loading audit trail: {error}</div>
     )
   }
 

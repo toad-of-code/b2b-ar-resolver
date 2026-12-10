@@ -3,6 +3,8 @@
 import { useEffect, useState, useCallback } from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { InvoiceTable, Invoice } from "@/components/invoice_table"
+import { DemoSimulator } from "@/components/demo_simulator"
+import { Badge } from "@/components/ui/badge"
 import {
   IndianRupee,
   ShieldCheck,
@@ -10,6 +12,7 @@ import {
   Clock,
   Handshake,
   Phone,
+  AlertCircle,
 } from "lucide-react"
 
 import { apiFetch } from "@/lib/api"
@@ -17,18 +20,22 @@ import { apiFetch } from "@/lib/api"
 export default function Dashboard() {
   const [invoices, setInvoices] = useState<Invoice[]>([])
   const [loading, setLoading] = useState(true)
+  const [fetchError, setFetchError] = useState<string | null>(null)
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null)
 
   const fetchInvoices = useCallback(async () => {
     try {
       const res = await apiFetch("/api/v1/invoices?limit=200", { cache: "no-store" })
-      if (res.ok) {
-        const data = await res.json()
-        setInvoices(data)
-        setLastUpdated(new Date())
+      if (!res.ok) {
+        throw new Error(`API returned HTTP ${res.status}`)
       }
+      const data = await res.json()
+      setInvoices(data)
+      setFetchError(null)
+      setLastUpdated(new Date())
     } catch (e) {
       console.error("Error fetching invoices:", e)
+      setFetchError(e instanceof Error ? e.message : "Failed to reach backend API")
     } finally {
       setLoading(false)
     }
@@ -102,7 +109,10 @@ export default function Dashboard() {
             <p className="text-xs text-muted-foreground">Razorpay B2B • Enterprise Dashboard</p>
           </div>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 flex-wrap">
+          <Badge variant="outline" className="text-[10px] bg-amber-500/10 text-amber-400 border-amber-500/30">
+            Public Demo • Session Isolated
+          </Badge>
           {lastUpdated && (
             <span className="text-xs text-muted-foreground">
               Updated {lastUpdated.toLocaleTimeString("en-IN")}
@@ -119,6 +129,14 @@ export default function Dashboard() {
       </header>
 
       <div className="flex-1 p-6 md:p-8 max-w-7xl mx-auto w-full space-y-8">
+        {fetchError && (
+          <div className="flex items-center gap-2 text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg px-4 py-2.5">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>Backend connection issue: {fetchError}</span>
+          </div>
+        )}
+
+        <DemoSimulator onComplete={() => void fetchInvoices()} />
         {/* Stat Cards */}
         <div className="grid gap-4 grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
           <Card className="bg-card/60 backdrop-blur border-border/50 hover:border-emerald-500/30 transition-colors">
