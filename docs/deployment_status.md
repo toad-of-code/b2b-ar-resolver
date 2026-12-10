@@ -93,26 +93,28 @@
 
 ---
 
-## Phase D — Cloud Provisioning & Owner Checkpoint (Switched to Azure for Students)
+## Phase D — Cloud Provisioning & Backend Deployment (DONE — Gate D Passed)
 
 - **Decision & Blocker Log:**
   - **Oracle Cloud Always Free:** Blocked — owner cannot link a debit card for Oracle account identity verification. Switched Phase D primary target to **Azure for Students** (`₹0` out-of-pocket, no payment card required, spending limit enabled).
-  - **Validated Application Unchanged:** Preserved existing Docker Compose stack (`db`, `redis`, `init`, `api`, `worker`, `proxy`), backend, and frontend without unnecessary changes.
+  - **Target Infrastructure:** Azure for Students — `rg-b2b-ar-demo` / `b2b-ar-vm` (India South Central, `x86_64`, Ubuntu `24.04.5 LTS`, `2` vCPUs, `3.8 GiB` RAM, `61 GiB` root disk).
+  - **Public HTTPS Domain:** `https://b2b-ar-demo.duckdns.org` (Caddy `2.8-alpine` automatic TLS via Let's Encrypt ACME HTTP-01).
+  - **Deployment Branch & Security:** `deploy/portfolio-demo` cloned to `~/b2b-ar-resolver`, `.env` created with mode `600` (`PUBLIC_DEMO_MODE=True`, `MOCK_EXTERNAL_SERVICES=True`, `DEMO_MODE=True`, `ENABLE_LIVE_LLM=False`, `ENABLE_REAL_WEBHOOKS=False`, `ENABLE_DEMO_RESET=False`).
+  - **Compose Fix Applied:** Passed `BACKEND_SITE_ADDRESS=${BACKEND_SITE_ADDRESS:-:80}` to `proxy` service in [docker-compose.yml](../docker-compose.yml) so Caddy enables automatic HTTPS for `b2b-ar-demo.duckdns.org`.
 
-- **Verified Azure for Students Terms & Cost Estimate:**
-  - **Offer & Eligibility:** [Azure for Students](https://azure.microsoft.com/en-in/free/students/) — **$100 USD credit for 12 months**, **no credit/debit card required**, **Spending Limit enabled by default** (subscription automatically disables at `$0` or after 12 months unless manually upgraded to PAYG). Verification via accredited academic email (`.ac.in`/`.edu`), [GitHub Student Developer Pack](https://education.github.com/pack), or SheerID enrollment proof (age 18+).
-  - **12-Month Free Service Allowances:**
-    - Compute: **750 hrs/month** for `Standard_B1s` (1 vCPU, 1 GiB RAM), `Standard_B2ats_v2` (2 vCPU AMD, 1 GiB RAM), or `Standard_B2pts_v2` (2 vCPU ARM64, 1 GiB RAM). *(Note: 4 GiB RAM VMs are not in the 750-hr free compute bucket and draw from the $100 credit.)*
-    - Managed Disks: **2 × 64 GiB P6 Premium SSD (LRS)** disks free for 12 months (`~$9.29/mo` value each; must select **64 GiB P6 Premium SSD**).
-    - Bandwidth: **15 GB/month** outbound data transfer free (inbound free).
-  - **Recommended Primary Configuration (Meets ≥ 4 GB RAM):**
-    - **VM Size:** `Standard_B2als_v2` (2 vCPU, **4 GiB RAM**, AMD EPYC x64) in **Central India**: `~$0.0246/hr` = **`~$17.96/month`** (vs. `~$27.45/mo` in East US).
-    - **OS Disk:** `64 GiB P6 Premium SSD (LRS)` → **`$0.00/month`** (covered by 12-month free managed disk allowance).
-    - **Public IPv4:** Standard Static Public IPv4 (`~$0.005/hr`) → **`~$3.65/month`** (drawn from $100 credit).
-    - **Outbound Egress (<15 GB/mo):** **`$0.00/month`** (covered by free allowance).
-    - **Estimated Total Monthly Burn:** **`~$21.61/month`** (`~$22/mo`) in Central India.
-    - **Expected Deployment Lifetime on $100 Credit:** **~4.5 months** running 24/7 continuously in Central India (or up to **12 months** if VM is stopped/deallocated between demos, leaving only Static IPv4 at `~$3.65/mo`).
-  - **Maximum-Lifetime Fallback (1 GiB RAM):**
-    - `Standard_B2ats_v2` (2 vCPU, 1 GiB RAM, covered by 750 free hrs/mo) + `64 GiB P6` free disk + Standard Static IPv4 (`~$3.65/mo`) = **`~$3.65/month`** burn → lasts full **12 months** (`~$43.80` total), though 1 GiB RAM requires a 2 GB swap file and leaves minimal headroom for Docker Compose.
+- **Gate D Verification Results:**
+  - **Container Status (`docker compose ps`):** `db` (healthy), `redis` (healthy), `api` (healthy), `worker` (healthy), `proxy` (up on `80`/`443`), `init` (`Exited (0)`).
+  - **VM Resources:** `871 MiB` RAM used / `3.8 GiB` total (`3.0 GiB` available); `4.0 GiB` disk used / `61 GiB` total (`7%`).
+  - **Port & Firewall Audit:** `ss -tulpn` on VM shows only ports `22`, `80`, `443` listening publicly; external TCP probes to `172.198.141.70` ports `5432`, `6379`, and `8000` all timed out / blocked.
+  - **HTTPS & Protected Routes:**
+    - `GET https://b2b-ar-demo.duckdns.org/health` → `200` `{"status":"ok","checks":{"redis":"ok","database":"ok"}}`
+    - `POST https://b2b-ar-demo.duckdns.org/api/v1/demo/reset` → `403`
+    - `POST https://b2b-ar-demo.duckdns.org/webhook/razorpay` → `403`
+    - `GET https://b2b-ar-demo.duckdns.org/webhook/whatsapp?...` → `403`
+  - **All 12 Demo Scenarios & RQ Worker over HTTPS (`POST /api/v1/demo/simulate-async` + `GET /api/v1/demo/jobs/{job_id}`):**
+    - All 12 scenarios (`promise_to_pay`, `dispute`, `partial_payment`, `missing_po`, `ledger_conflict`, `neft_payment`, `contact_update`, `payment_failed`, `mandate_failure`, `virtual_account_credited`, `voice_recovery`, `payment_captured`) reached `status=finished` with `simulated=true`.
+    - Session isolation over HTTPS: anonymous `0` invoices, `gated_other_session` `0` invoices, `gated_verify_session` `12` invoices.
+  - **Persistence Across Restart (`docker compose restart db redis api worker`):**
+    - After restart, all containers returned healthy, `https://b2b-ar-demo.duckdns.org/health` returned `ok`, all `12` PostgreSQL invoices persisted, and Redis AOF sentinel key `gated:persist_check` returned `ok`.
 
-- **Status:** Awaiting owner completion of Azure for Students registration, Ubuntu VM provisioning (`Standard_B2als_v2`, 64 GiB P6 SSD, NSG rules 22/80/443 only), SSH key setup, and DuckDNS hostname before remote Docker deployment and HTTPS verification.
+- **Next Step:** Awaiting owner approval to proceed to **Phase E** (Vercel Hobby frontend deployment and updating `FRONTEND_ORIGINS` on the backend).
