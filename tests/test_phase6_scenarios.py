@@ -2,8 +2,16 @@ import pytest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch, MagicMock
 
+from backend.core.config import settings
 from backend.services.whatsapp_adapter import WhatsAppService
 from backend.services.fallback_adapter import FallbackAdapter
+
+
+@pytest.fixture(autouse=True)
+def _isolate_whatsapp_unit_mocks(monkeypatch):
+    """Disable external mock-mode short-circuiting so unittest.mock WhatsApp patches execute."""
+    monkeypatch.setattr(settings, "MOCK_EXTERNAL_SERVICES", False)
+    monkeypatch.setattr(settings, "PUBLIC_DEMO_MODE", False)
 
 def test_scenario_6_1_24_hour_rule_enforcement():
     """

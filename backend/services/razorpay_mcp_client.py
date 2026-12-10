@@ -81,7 +81,7 @@ class RazorpayMCPClient:
         Generic method to call any Razorpay MCP tool by name.
         Returns inert simulated payloads when external services are mocked.
         """
-        if settings.should_mock_external:
+        if settings.should_mock_external and self._session is None:
             suffix = uuid.uuid4().hex[:8]
             logger.info(f"[SIMULATED MCP] Tool '{tool_name}' called with args={arguments}")
             if tool_name == "fetch_settlement_recon_details":
