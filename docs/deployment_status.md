@@ -156,7 +156,12 @@
   - [README.md](../README.md) & [docs/screenshots/dashboard.png](../docs/screenshots/dashboard.png): Updated with live URLs, architecture diagram, technology stack, live dashboard screenshot, Docker/Vercel deployment instructions, and explicit disclosure that all AI/payment/messaging integrations are simulated in the `₹0` public demo.
 
 - **Gate F Verification Results:**
-  - **Full Non-Live Test Suite (`python -m pytest -q -k "not test_live_"`):** **`96 passed, 4 deselected`** in 79.56s (all 95 existing non-live tests including all 3 Redis-backed Phase 5 tests + bounded demo cleanup preservation test).
+  - **Full Non-Live Test Suite (`python -m pytest -q -k "not test_live_"`):** **`96 passed, 4 deselected`** in 24.49s under CI environment (`MOCK_EXTERNAL_SERVICES=True`, `PUBLIC_DEMO_MODE=False`, `DEMO_MODE=True`, `ENABLE_LIVE_LLM=False`).
+  - **CI Mock Isolation Fix (`39acea2`):** Resolved `9` CI test failures caused by `MOCK_EXTERNAL_SERVICES=True` short-circuiting `unittest.mock` patches in Phase 6 (`WhatsAppService`) and Phase 7 (`RazorpayMCPClient`):
+    - Updated [backend/services/razorpay_mcp_client.py](../backend/services/razorpay_mcp_client.py) so `call_tool` respects explicitly injected `_session` mocks (`if settings.should_mock_external and self._session is None:`).
+    - Added `autouse` isolation fixtures in [tests/test_phase6_scenarios.py](../tests/test_phase6_scenarios.py) and [tests/test_phase6_whitebox.py](../tests/test_phase6_whitebox.py) disabling `MOCK_EXTERNAL_SERVICES` and `PUBLIC_DEMO_MODE` for those unit-mocked WhatsApp tests (zero real API requests).
+    - Azure production `.env` retains `MOCK_EXTERNAL_SERVICES=True` undisturbed.
+  - **Remote GitHub Actions CI (`39acea2`):** Run `48616819954` (`https://github.com/toad-of-code/b2b-ar-resolver/actions/runs/48616819954`) **completed with `success`** (`Backend Tests (PostgreSQL + Redis)` = `success`, `Frontend Lint & Production Build` = `success`).
   - **Frontend Checks:** `cd frontend; npm run lint` (`0` errors, `0` warnings) and `NEXT_PUBLIC_API_BASE_URL=https://b2b-ar-demo.duckdns.org npm run build` passed.
   - **Repository & Git History Secret Scan:** Scanned all `113` tracked files (`0` non-example `.env` files) and full `git log --all -p` history; zero real credentials or private keys committed.
   - **Live Public Deployment & Spoofing Check:**
